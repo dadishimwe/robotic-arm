@@ -1,0 +1,6 @@
+servo_config.json
+servo_token.txt
+__pycache__/
+*.pyc
+.DS_Store
+.*.tmp
