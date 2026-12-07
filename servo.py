@@ -21,7 +21,16 @@ import time
 
 from flask import Flask, Response, jsonify, request
 
-CHANNELS = [0, 1, 2]
+# Channel index -> joint label (edit names to match your arm)
+JOINTS = {
+    0: "Base",
+    1: "Shoulder",
+    2: "Elbow",
+    3: "Wrist",
+    4: "Gripper",
+}
+CHANNELS = list(JOINTS.keys())
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, "servo_config.json")
 TOKEN_FILE = os.path.join(BASE_DIR, "servo_token.txt")
@@ -165,7 +174,13 @@ def index():
 @app.get("/api/config")
 def api_get_config():
     with lock:
-        return jsonify(channels=CHANNELS, config=cfg, min_us=MIN_US, max_us=MAX_US)
+        return jsonify(
+            channels=CHANNELS,
+            labels={str(ch): JOINTS[ch] for ch in CHANNELS},
+            config=cfg,
+            min_us=MIN_US,
+            max_us=MAX_US,
+        )
 
 
 @app.post("/api/config")
@@ -234,64 +249,278 @@ PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Servo Control</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Arm Control</title>
 <style>
-  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-  body { margin: 0; padding: 16px; max-width: 760px; margin-inline: auto; }
-  h1 { font-size: 1.3rem; margin: 0 0 12px; }
-  .top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
-  .card { border: 1px solid #8884; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
-  .card h2 { font-size: 1.05rem; margin: 0 0 10px; }
-  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
-  button { font-size: 1.1rem; padding: 18px 8px; border-radius: 10px; border: 1px solid #8886;
-           background: #8882; cursor: pointer; touch-action: none; user-select: none;
-           -webkit-user-select: none; -webkit-touch-callout: none; }
-  button.on { background: #1D9E75; color: white; }
-  button.stopall { background: #E24B4A; color: white; font-weight: 600; padding: 12px 18px; touch-action: auto; }
-  .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  label { font-size: 0.8rem; display: flex; flex-direction: column; gap: 4px; }
-  input[type=number], input[type=password] {
-    font-size: 1rem; padding: 8px; border-radius: 8px; border: 1px solid #8886;
-    width: 100%; box-sizing: border-box;
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --ink: #15202b;
+    --muted: #5b6b7c;
+    --line: #c9d2dc;
+    --accent: #0f7a5a;
+    --accent-ink: #ffffff;
+    --danger: #c62828;
+    --danger-ink: #ffffff;
+    --shadow: 0 1px 2px #15202b14, 0 8px 24px #15202b0f;
+    --radius: 14px;
+    --pad: clamp(12px, 2.5vw, 20px);
+    --touch: 52px;
+    font-family: "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   }
-  #status { font-size: 0.85rem; min-height: 1.2em; opacity: 0.8; }
-  .note { font-size: 0.8rem; opacity: 0.75; }
-  #gate { display: none; }
-  #gate.open { display: block; }
-  #app { display: none; }
-  #app.open { display: block; }
-  .gate-row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
-  .gate-row label { flex: 1; min-width: 180px; }
-  .gate-row button { padding: 10px 16px; touch-action: auto; }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f141a;
+      --panel: #1a222c;
+      --ink: #e8eef4;
+      --muted: #9aabc0;
+      --line: #2d3a48;
+      --shadow: 0 1px 2px #0008, 0 10px 28px #0005;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    color: var(--ink);
+    background:
+      radial-gradient(1200px 500px at 10% -10%, #0f7a5a22, transparent 55%),
+      radial-gradient(900px 420px at 100% 0%, #1b4f7220, transparent 50%),
+      var(--bg);
+    padding: var(--pad);
+    padding-bottom: calc(var(--pad) + env(safe-area-inset-bottom, 0px));
+  }
+  .shell { width: min(1100px, 100%); margin-inline: auto; }
+  h1 { font-size: clamp(1.25rem, 2.5vw, 1.6rem); margin: 0; letter-spacing: -0.02em; }
+  .sub { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
+  .note { font-size: 0.82rem; color: var(--muted); line-height: 1.4; }
+  #status {
+    margin-top: 12px;
+    min-height: 1.2em;
+    font-size: 0.88rem;
+    color: var(--danger);
+  }
+
+  #gate, #app { display: none; }
+  #gate.open, #app.open { display: block; }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: var(--pad);
+  }
+
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+    padding: 12px;
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    backdrop-filter: blur(10px);
+  }
+  .toolbar-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .toolbar-right {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.88rem;
+    color: var(--muted);
+    user-select: none;
+  }
+
+  button {
+    font: inherit;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--panel) 80%, var(--ink) 8%);
+    color: var(--ink);
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button.stopall {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: var(--danger-ink);
+    font-weight: 700;
+    min-height: var(--touch);
+    padding: 0 18px;
+    touch-action: auto;
+    letter-spacing: 0.02em;
+  }
+  button.ghost {
+    touch-action: auto;
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 0.88rem;
+    color: var(--muted);
+  }
+
+  .gate-row {
+    display: flex;
+    gap: 10px;
+    align-items: end;
+    flex-wrap: wrap;
+    margin-top: 14px;
+  }
+  .gate-row label { flex: 1; min-width: min(100%, 220px); }
+  .gate-row button {
+    touch-action: auto;
+    min-height: var(--touch);
+    padding: 0 18px;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+
+  label.field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  input[type=number], input[type=password] {
+    font: inherit;
+    font-size: 1rem;
+    color: var(--ink);
+    background: color-mix(in srgb, var(--panel) 70%, var(--bg));
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  @media (min-width: 720px) {
+    .grid { grid-template-columns: 1fr 1fr; }
+  }
+  @media (min-width: 1020px) {
+    .grid { grid-template-columns: 1fr 1fr; }
+    .joint:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  }
+
+  .joint {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .joint-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .joint-head h2 {
+    margin: 0;
+    font-size: 1.05rem;
+    letter-spacing: -0.01em;
+  }
+  .ch-tag {
+    font-size: 0.75rem;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .btns button {
+    min-height: var(--touch);
+    font-size: 1.05rem;
+    font-weight: 600;
+  }
+  details.cal {
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+  }
+  details.cal > summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 0.85rem;
+    list-style: none;
+    user-select: none;
+  }
+  details.cal > summary::-webkit-details-marker { display: none; }
+  details.cal > summary::before { content: "▸ "; }
+  details.cal[open] > summary::before { content: "▾ "; }
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+  @media (max-width: 420px) {
+    .fields { grid-template-columns: 1fr; }
+    .toolbar { position: static; }
+  }
+  .footer-note { margin-top: 14px; }
 </style>
 </head>
 <body>
-<div id="gate" class="open">
-  <h1>Servo Control</h1>
-  <p class="note">Enter the access token (printed when the server starts, or from servo_token.txt).</p>
-  <div class="gate-row">
-    <label>Token
-      <input type="password" id="token" autocomplete="current-password">
-    </label>
-    <button id="unlock" type="button">Unlock</button>
+<div class="shell">
+  <div id="gate" class="open panel">
+    <h1>Arm Control</h1>
+    <p class="sub">Enter the access token from the Pi console or servo_token.txt.</p>
+    <div class="gate-row">
+      <label class="field">Token
+        <input type="password" id="token" autocomplete="current-password">
+      </label>
+      <button id="unlock" type="button">Unlock</button>
+    </div>
   </div>
-</div>
 
-<div id="app">
-<h1>Servo Control</h1>
-<div class="top">
-  <button class="stopall" id="stopall">STOP ALL</button>
-  <label style="flex-direction:row;align-items:center;gap:8px">
-    <input type="checkbox" id="cut"> Cut signal when stopped
-  </label>
+  <div id="app">
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <h1>Arm Control</h1>
+        <p class="sub">Hold to move · release to stop</p>
+      </div>
+      <div class="toolbar-right">
+        <label class="check">
+          <input type="checkbox" id="cut">
+          Cut signal when stopped
+        </label>
+        <button class="stopall" id="stopall" type="button">STOP ALL</button>
+      </div>
+    </div>
+    <div class="grid" id="cards"></div>
+    <p class="note footer-note">Tune Stop pulse until the joint no longer creeps. Swap Back/Forth pulses if a direction feels reversed.</p>
+  </div>
+  <div id="status"></div>
 </div>
-<div id="cards"></div>
-<p class="note">Hold a button to move. Release to stop. Pulses are in microseconds
-(about 1500 to 1800 is slow; further from the stop value is faster). If a direction is
-reversed, swap the Back and Forth numbers.</p>
-</div>
-<div id="status"></div>
 
 <script>
 const HOLD_INTERVAL = 200;
@@ -353,9 +582,11 @@ function bindHold(btn, ch, dir) {
 
 function makeField(label, ch, key, value, min, max) {
   const wrap = document.createElement('label');
+  wrap.className = 'field';
   wrap.textContent = label;
   const input = document.createElement('input');
   input.type = 'number'; input.value = value; input.min = min; input.max = max; input.step = 5;
+  input.inputMode = 'numeric';
   input.addEventListener('change', () => {
     const v = parseInt(input.value, 10);
     if (isNaN(v) || v < min || v > max) { input.value = value; return; }
@@ -382,27 +613,46 @@ function buildUI(info) {
   const cards = document.getElementById('cards');
   cards.replaceChildren();
   document.getElementById('cut').checked = info.config.cut_signal;
+  const labels = info.labels || {};
   info.channels.forEach(ch => {
     const c = info.config.channels[String(ch)];
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.innerHTML = '<h2>Channel ' + ch + '</h2>';
+    const name = labels[String(ch)] || ('Channel ' + ch);
+    const joint = document.createElement('section');
+    joint.className = 'joint';
+
+    const head = document.createElement('div');
+    head.className = 'joint-head';
+    head.innerHTML = '<h2></h2><span class="ch-tag"></span>';
+    head.querySelector('h2').textContent = name;
+    head.querySelector('.ch-tag').textContent = 'CH ' + ch;
+
     const btns = document.createElement('div');
     btns.className = 'btns';
-    const back = document.createElement('button'); back.textContent = '\\u25C0 Back';
-    const forth = document.createElement('button'); forth.textContent = 'Forth \\u25B6';
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.textContent = '\\u25C0 Back';
+    const forth = document.createElement('button');
+    forth.type = 'button';
+    forth.textContent = 'Forth \\u25B6';
     btns.append(back, forth);
     bindHold(back, ch, 'back');
     bindHold(forth, ch, 'forth');
+
+    const cal = document.createElement('details');
+    cal.className = 'cal';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Calibrate pulses';
     const fields = document.createElement('div');
     fields.className = 'fields';
     fields.append(
-      makeField('Back pulse', ch, 'back', c.back, info.min_us, info.max_us),
-      makeField('Stop pulse', ch, 'stop', c.stop, info.min_us, info.max_us),
-      makeField('Forth pulse', ch, 'forth', c.forth, info.min_us, info.max_us)
+      makeField('Back', ch, 'back', c.back, info.min_us, info.max_us),
+      makeField('Stop', ch, 'stop', c.stop, info.min_us, info.max_us),
+      makeField('Forth', ch, 'forth', c.forth, info.min_us, info.max_us)
     );
-    card.append(btns, fields);
-    cards.appendChild(card);
+    cal.append(summary, fields);
+
+    joint.append(head, btns, cal);
+    cards.appendChild(joint);
   });
 }
 
@@ -463,6 +713,7 @@ def main():
     print("Servo token:", API_TOKEN)
     if not os.environ.get("SERVO_TOKEN"):
         print("Token file:", TOKEN_FILE)
+    print("Joints:", ", ".join(f"{ch}:{JOINTS[ch]}" for ch in CHANNELS))
     print("Open http://<pi-ip>:5000 and enter the token once.")
 
     try:
