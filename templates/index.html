@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Arm Control</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <div id="gate" class="open panel">
+    <h1>Arm Control</h1>
+    <p class="sub">Enter the access token from the Pi console or servo_token.txt.</p>
+    <div class="gate-row">
+      <label class="field">Token
+        <input type="password" id="token" autocomplete="current-password">
+      </label>
+      <button id="unlock" type="button">Unlock</button>
+    </div>
+  </div>
+
+  <div id="app">
+    <div id="hwBanner" class="banner" role="status"></div>
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <h1>Arm Control</h1>
+        <p class="sub" id="modeHint">Hold to move · release to stop</p>
+      </div>
+      <div class="toolbar-right">
+        <label class="check">
+          <input type="checkbox" id="latch">
+          Lock controls
+        </label>
+        <label class="check">
+          <input type="checkbox" id="cut">
+          Cut signal when stopped
+        </label>
+        <button class="stopall" id="stopall" type="button">STOP ALL</button>
+      </div>
+    </div>
+    <div class="grid" id="cards"></div>
+    <p class="note footer-note">
+      Pulses are in microseconds. For continuous-rotation servos, values near the Stop
+      pulse crawl slowly; about 30–100 µs away is usually a clear speed change. Farther
+      from Stop = faster. If a direction feels reversed, swap Back and Forth.
+    </p>
+  </div>
+  <div id="status"></div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
+
