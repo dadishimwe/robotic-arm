@@ -5,9 +5,12 @@ Install:   sudo apt install -y python3-flask      (or: pip3 install flask --brea
 Run:       python3 servo.py
 Open:      http://<pi-ip-address>:5000   (find the address with: hostname -I)
 
-Hold a button to move a servo; let go and it stops. If the browser disconnects
-or the phone locks, the server stops the servo by itself after 0.6 s.
+Hold a button to move a servo; let go and it stops. Enable Lock controls to tap
+once to run and tap again to stop. If the browser disconnects or the phone locks
+while holding (not locked), the server stops the servo after 0.6 s.
 Settings are saved to servo_config.json next to this file.
+
+If the PCA9685 is missing, the web UI still starts and shows a hardware warning.
 
 Auth: set SERVO_TOKEN in the environment, or a token is created in servo_token.txt
 on first run. Enter that token once in the browser (stored for the tab session).
@@ -36,12 +39,19 @@ CONFIG_FILE = os.path.join(BASE_DIR, "servo_config.json")
 TOKEN_FILE = os.path.join(BASE_DIR, "servo_token.txt")
 HEARTBEAT_TIMEOUT = 0.6  # seconds without a "still held" message before auto-stop
 MIN_US, MAX_US = 500, 2500  # accepted pulse range
+PCA_ADDRESS = 0x40
 
 cfg = None
 lock = threading.Lock()
 running = {ch: None for ch in CHANNELS}
+latched = {ch: False for ch in CHANNELS}
 last_beat = {ch: 0.0 for ch in CHANNELS}
 pca = None
+hardware = {
+    "connected": False,
+    "address": f"0x{PCA_ADDRESS:02x}",
+    "error": "Hardware not initialized yet",
+}
 API_TOKEN = None
 
 app = Flask(__name__)
@@ -111,27 +121,62 @@ def load_or_create_token():
     return token
 
 
-def init_hardware():
-    global pca
-    import board
-    import busio
-    from adafruit_pca9685 import PCA9685
+def set_hardware_status(connected, error=None):
+    hardware["connected"] = bool(connected)
+    hardware["address"] = f"0x{PCA_ADDRESS:02x}"
+    hardware["error"] = None if connected else (error or "PCA9685 not found")
 
-    i2c = busio.I2C(board.SCL, board.SDA)
-    pca = PCA9685(i2c)
-    pca.frequency = 50
+
+def init_hardware():
+    """Try to open the PCA9685. On failure, keep running in UI-only mode."""
+    global pca
+    with lock:
+        if pca is not None:
+            try:
+                pca.deinit()
+            except Exception:
+                pass
+            pca = None
+
+    try:
+        import board
+        import busio
+        from adafruit_pca9685 import PCA9685
+
+        i2c = busio.I2C(board.SCL, board.SDA)
+        device = PCA9685(i2c, address=PCA_ADDRESS)
+        device.frequency = 50
+        with lock:
+            pca = device
+            set_hardware_status(True)
+        return True
+    except Exception as exc:
+        with lock:
+            pca = None
+            set_hardware_status(False, str(exc))
+        return False
 
 
 def set_us(ch, us):
+    """Drive a channel if hardware is present. Safe no-op otherwise."""
+    if pca is None:
+        return
     us = max(MIN_US, min(MAX_US, int(us)))
     pca.channels[ch].duty_cycle = int((us / 20000) * 65535)
+
+
+def cut_channel(ch):
+    if pca is None:
+        return
+    pca.channels[ch].duty_cycle = 0
 
 
 def release(ch):
     """Stop the servo. Call with the lock held."""
     running[ch] = None
+    latched[ch] = False
     if cfg["cut_signal"]:
-        pca.channels[ch].duty_cycle = 0
+        cut_channel(ch)
     else:
         set_us(ch, cfg["channels"][str(ch)]["stop"])
 
@@ -142,7 +187,7 @@ def watchdog():
         now = time.monotonic()
         with lock:
             for ch in CHANNELS:
-                if running[ch] and now - last_beat[ch] > HEARTBEAT_TIMEOUT:
+                if running[ch] and not latched[ch] and now - last_beat[ch] > HEARTBEAT_TIMEOUT:
                     release(ch)
 
 
@@ -158,6 +203,15 @@ def parse_json():
     if not isinstance(data, dict):
         raise ValueError("expected JSON object")
     return data
+
+
+def hardware_payload():
+    return {
+        "connected": hardware["connected"],
+        "address": hardware["address"],
+        "error": hardware["error"],
+        "demo_mode": not hardware["connected"],
+    }
 
 
 @app.before_request
@@ -180,7 +234,21 @@ def api_get_config():
             config=cfg,
             min_us=MIN_US,
             max_us=MAX_US,
+            hardware=hardware_payload(),
+            running={str(ch): running[ch] for ch in CHANNELS},
+            latched={str(ch): latched[ch] for ch in CHANNELS},
         )
+
+
+@app.post("/api/hardware/retry")
+def api_hardware_retry():
+    ok = init_hardware()
+    with lock:
+        if ok:
+            for c in CHANNELS:
+                if running[c] is None:
+                    release(c)
+        return jsonify(ok=ok, hardware=hardware_payload())
 
 
 @app.post("/api/config")
@@ -205,8 +273,10 @@ def api_set_config():
                         cfg["channels"][str(ch)][key] = val
                 if running[ch] is None:
                     release(ch)
+                elif running[ch] in ("back", "forth"):
+                    set_us(ch, cfg["channels"][str(ch)][running[ch]])
             save_config()
-        return jsonify(ok=True)
+        return jsonify(ok=True, hardware=hardware_payload())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
 
@@ -218,11 +288,13 @@ def api_run():
         ch, direction = int(data["ch"]), data["dir"]
         if ch not in CHANNELS or direction not in ("back", "forth"):
             raise ValueError("bad request")
+        use_latch = bool(data.get("latch"))
         with lock:
             running[ch] = direction
+            latched[ch] = use_latch
             last_beat[ch] = time.monotonic()
             set_us(ch, cfg["channels"][str(ch)][direction])
-        return jsonify(ok=True)
+        return jsonify(ok=True, hardware=hardware_payload(), demo_mode=not hardware["connected"])
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
 
@@ -240,7 +312,7 @@ def api_stop():
                 if ch not in CHANNELS:
                     raise ValueError("bad channel")
                 release(ch)
-        return jsonify(ok=True)
+        return jsonify(ok=True, hardware=hardware_payload())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
 
@@ -263,6 +335,12 @@ PAGE = """<!doctype html>
     --accent-ink: #ffffff;
     --danger: #c62828;
     --danger-ink: #ffffff;
+    --warn-bg: #fff4e5;
+    --warn-ink: #8a4b00;
+    --warn-line: #f0c58a;
+    --ok-bg: #e7f6ef;
+    --ok-ink: #0f5a40;
+    --ok-line: #9fd5bf;
     --shadow: 0 1px 2px #15202b14, 0 8px 24px #15202b0f;
     --radius: 14px;
     --pad: clamp(12px, 2.5vw, 20px);
@@ -276,6 +354,12 @@ PAGE = """<!doctype html>
       --ink: #e8eef4;
       --muted: #9aabc0;
       --line: #2d3a48;
+      --warn-bg: #2a2114;
+      --warn-ink: #ffd59a;
+      --warn-line: #6a4e22;
+      --ok-bg: #14241d;
+      --ok-ink: #9fe0c4;
+      --ok-line: #2d5a45;
       --shadow: 0 1px 2px #0008, 0 10px 28px #0005;
     }
   }
@@ -293,7 +377,7 @@ PAGE = """<!doctype html>
   .shell { width: min(1100px, 100%); margin-inline: auto; }
   h1 { font-size: clamp(1.25rem, 2.5vw, 1.6rem); margin: 0; letter-spacing: -0.02em; }
   .sub { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
-  .note { font-size: 0.82rem; color: var(--muted); line-height: 1.4; }
+  .note { font-size: 0.82rem; color: var(--muted); line-height: 1.45; }
   #status {
     margin-top: 12px;
     min-height: 1.2em;
@@ -310,6 +394,26 @@ PAGE = """<!doctype html>
     border-radius: var(--radius);
     box-shadow: var(--shadow);
     padding: var(--pad);
+  }
+
+  .banner {
+    display: none;
+    margin-bottom: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    font-size: 0.92rem;
+    line-height: 1.4;
+  }
+  .banner.show { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+  .banner.warn { background: var(--warn-bg); color: var(--warn-ink); border-color: var(--warn-line); }
+  .banner.ok { background: var(--ok-bg); color: var(--ok-ink); border-color: var(--ok-line); }
+  .banner strong { display: block; margin-bottom: 2px; }
+  .banner button {
+    touch-action: auto;
+    min-height: 40px;
+    padding: 0 14px;
+    white-space: nowrap;
   }
 
   .toolbar {
@@ -368,13 +472,6 @@ PAGE = """<!doctype html>
     touch-action: auto;
     letter-spacing: 0.02em;
   }
-  button.ghost {
-    touch-action: auto;
-    min-height: 40px;
-    padding: 0 12px;
-    font-size: 0.88rem;
-    color: var(--muted);
-  }
 
   .gate-row {
     display: flex;
@@ -422,7 +519,6 @@ PAGE = """<!doctype html>
     .grid { grid-template-columns: 1fr 1fr; }
   }
   @media (min-width: 1020px) {
-    .grid { grid-template-columns: 1fr 1fr; }
     .joint:last-child:nth-child(odd) { grid-column: 1 / -1; }
   }
 
@@ -476,17 +572,61 @@ PAGE = """<!doctype html>
   details.cal > summary::-webkit-details-marker { display: none; }
   details.cal > summary::before { content: "▸ "; }
   details.cal[open] > summary::before { content: "▾ "; }
-  .fields {
+
+  .pulse-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: 10px;
+    gap: 12px;
+    margin-top: 12px;
   }
-  @media (max-width: 420px) {
-    .fields { grid-template-columns: 1fr; }
-    .toolbar { position: static; }
+  .pulse-row {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--panel) 85%, var(--bg));
+  }
+  .pulse-row-top {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    align-items: baseline;
+  }
+  .pulse-row-top strong { font-size: 0.92rem; color: var(--ink); }
+  .pulse-hint { font-size: 0.78rem; color: var(--muted); }
+  .stepper {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, auto)) minmax(0, 1fr) repeat(2, minmax(0, auto));
+    gap: 6px;
+    align-items: center;
+  }
+  .stepper button {
+    touch-action: auto;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 8px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .stepper input {
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+  .cal-help {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--muted);
+    line-height: 1.45;
   }
   .footer-note { margin-top: 14px; }
+  @media (max-width: 420px) {
+    .toolbar { position: static; }
+    .stepper {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .stepper input { grid-column: 1 / -1; order: -1; }
+  }
 </style>
 </head>
 <body>
@@ -503,12 +643,17 @@ PAGE = """<!doctype html>
   </div>
 
   <div id="app">
+    <div id="hwBanner" class="banner" role="status"></div>
     <div class="toolbar">
       <div class="toolbar-left">
         <h1>Arm Control</h1>
-        <p class="sub">Hold to move · release to stop</p>
+        <p class="sub" id="modeHint">Hold to move · release to stop</p>
       </div>
       <div class="toolbar-right">
+        <label class="check">
+          <input type="checkbox" id="latch">
+          Lock controls
+        </label>
         <label class="check">
           <input type="checkbox" id="cut">
           Cut signal when stopped
@@ -517,7 +662,11 @@ PAGE = """<!doctype html>
       </div>
     </div>
     <div class="grid" id="cards"></div>
-    <p class="note footer-note">Tune Stop pulse until the joint no longer creeps. Swap Back/Forth pulses if a direction feels reversed.</p>
+    <p class="note footer-note">
+      Pulses are in microseconds. For continuous-rotation servos, values near the Stop
+      pulse crawl slowly; about 30–100 µs away is usually a clear speed change. Farther
+      from Stop = faster. If a direction feels reversed, swap Back and Forth.
+    </p>
   </div>
   <div id="status"></div>
 </div>
@@ -525,12 +674,58 @@ PAGE = """<!doctype html>
 <script>
 const HOLD_INTERVAL = 200;
 const TOKEN_KEY = 'servo_token';
+const LATCH_KEY = 'servo_latch';
 const statusEl = document.getElementById('status');
 const gateEl = document.getElementById('gate');
 const appEl = document.getElementById('app');
+const hwBanner = document.getElementById('hwBanner');
+const modeHint = document.getElementById('modeHint');
 let token = sessionStorage.getItem(TOKEN_KEY) || '';
+let latchMode = sessionStorage.getItem(LATCH_KEY) === '1';
+let hardware = { connected: false, address: '0x40', error: null, demo_mode: true };
+const active = {}; // ch -> 'back' | 'forth' | null
 
 function setStatus(msg) { statusEl.textContent = msg || ''; }
+
+function updateModeHint() {
+  modeHint.textContent = latchMode
+    ? 'Lock on · tap a direction to run, tap again to stop'
+    : 'Hold to move · release to stop';
+}
+
+function renderHardware(hw) {
+  hardware = hw || hardware;
+  if (hardware.connected) {
+    hwBanner.className = 'banner ok show';
+    hwBanner.innerHTML = '<div><strong>PCA9685 connected</strong>I2C device found at '
+      + hardware.address + '.</div>';
+    return;
+  }
+  hwBanner.className = 'banner warn show';
+  const err = hardware.error || ('No I2C device at address: ' + hardware.address);
+  hwBanner.innerHTML = ''
+    + '<div><strong>No PCA9685 detected</strong>'
+    + 'UI is in demo mode. Motors will not move until the board is connected at '
+    + hardware.address + '.<br><span style="opacity:.85">' + err + '</span></div>'
+    + '<button type="button" id="retryHw">Retry connect</button>';
+  const btn = document.getElementById('retryHw');
+  if (btn) btn.addEventListener('click', retryHardware);
+}
+
+async function retryHardware() {
+  const r = await fetch('/api/hardware/retry', {
+    method: 'POST',
+    headers: { 'X-Servo-Token': token, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (r.status === 401) {
+    showGate('Wrong or missing token.');
+    return;
+  }
+  const data = await r.json();
+  renderHardware(data.hardware);
+  setStatus(data.ok ? '' : 'Still no PCA9685 — check wiring and i2cdetect.');
+}
 
 function post(url, body) {
   return fetch(url, {
@@ -542,8 +737,11 @@ function post(url, body) {
     body: JSON.stringify(body),
   }).then(async r => {
     if (r.status === 401) throw new Error('unauthorized');
-    if (!r.ok) throw new Error('request failed');
-    setStatus('');
+    const data = await r.json().catch(() => ({}));
+    if (data.hardware) renderHardware(data.hardware);
+    if (!r.ok) throw new Error(data.error || 'request failed');
+    if (!statusEl.textContent.startsWith('Still no')) setStatus('');
+    return data;
   }).catch(err => {
     if (err && err.message === 'unauthorized') {
       sessionStorage.removeItem(TOKEN_KEY);
@@ -551,50 +749,143 @@ function post(url, body) {
       showGate('Wrong or missing token.');
       return;
     }
-    setStatus('Connection problem: servos stop automatically.');
+    setStatus('Connection problem: hold-mode servos stop automatically.');
   });
+}
+
+function setButtonState(ch, dir) {
+  active[ch] = dir;
+  document.querySelectorAll('[data-ch="' + ch + '"]').forEach(btn => {
+    btn.classList.toggle('on', dir && btn.dataset.dir === dir);
+  });
+}
+
+function speedLabel(delta) {
+  const d = Math.abs(delta);
+  if (d === 0) return 'neutral / stop';
+  if (d < 20) return 'very slow creep';
+  if (d < 50) return 'slow';
+  if (d < 100) return 'medium';
+  if (d < 200) return 'fast';
+  return 'very fast';
 }
 
 function bindHold(btn, ch, dir) {
-  let timer = null, active = false;
-  const start = (e) => {
+  let timer = null, holding = false;
+
+  const startHold = (e) => {
     e.preventDefault();
-    if (active) return;
-    active = true;
+    if (holding) return;
+    holding = true;
     try { btn.setPointerCapture(e.pointerId); } catch (_) {}
-    btn.classList.add('on');
-    post('/api/run', {ch, dir});
-    timer = setInterval(() => post('/api/run', {ch, dir}), HOLD_INTERVAL);
+    setButtonState(ch, dir);
+    post('/api/run', {ch, dir, latch: false});
+    timer = setInterval(() => post('/api/run', {ch, dir, latch: false}), HOLD_INTERVAL);
   };
-  const end = () => {
-    if (!active) return;
-    active = false;
+
+  const endHold = () => {
+    if (!holding) return;
+    holding = false;
     clearInterval(timer);
-    btn.classList.remove('on');
+    setButtonState(ch, null);
     post('/api/stop', {ch});
   };
-  btn.addEventListener('pointerdown', start);
-  btn.addEventListener('pointerup', end);
-  btn.addEventListener('pointercancel', end);
-  btn.addEventListener('lostpointercapture', end);
+
+  const tapLatch = (e) => {
+    e.preventDefault();
+    if (active[ch] === dir) {
+      setButtonState(ch, null);
+      post('/api/stop', {ch});
+      return;
+    }
+    setButtonState(ch, dir);
+    post('/api/run', {ch, dir, latch: true});
+  };
+
+  btn.addEventListener('pointerdown', (e) => {
+    if (latchMode) {
+      tapLatch(e);
+      return;
+    }
+    startHold(e);
+  });
+  btn.addEventListener('pointerup', () => { if (!latchMode) endHold(); });
+  btn.addEventListener('pointercancel', () => { if (!latchMode) endHold(); });
+  btn.addEventListener('lostpointercapture', () => { if (!latchMode) endHold(); });
   btn.addEventListener('contextmenu', e => e.preventDefault());
 }
 
-function makeField(label, ch, key, value, min, max) {
-  const wrap = document.createElement('label');
-  wrap.className = 'field';
-  wrap.textContent = label;
+function makeStepper(label, ch, key, value, stopValue, min, max, onStopChange) {
+  let current = value;
+  const row = document.createElement('div');
+  row.className = 'pulse-row';
+
+  const top = document.createElement('div');
+  top.className = 'pulse-row-top';
+  const title = document.createElement('strong');
+  title.textContent = label;
+  const hint = document.createElement('span');
+  hint.className = 'pulse-hint';
+  top.append(title, hint);
+
+  const stepper = document.createElement('div');
+  stepper.className = 'stepper';
   const input = document.createElement('input');
-  input.type = 'number'; input.value = value; input.min = min; input.max = max; input.step = 5;
+  input.type = 'number';
+  input.min = min;
+  input.max = max;
+  input.step = 10;
+  input.value = current;
   input.inputMode = 'numeric';
+
+  function refreshHint() {
+    if (key === 'stop') {
+      hint.textContent = 'center / no spin target';
+      return;
+    }
+    const stop = typeof onStopChange === 'function' ? onStopChange() : stopValue;
+    const delta = current - stop;
+    const sign = delta > 0 ? '+' : '';
+    hint.textContent = sign + delta + ' µs from Stop · ' + speedLabel(delta);
+  }
+
+  function commit(next) {
+    next = Math.max(min, Math.min(max, Math.round(next / 5) * 5));
+    current = next;
+    input.value = current;
+    refreshHint();
+    post('/api/config', {ch, [key]: current});
+    if (key === 'stop' && typeof onStopChange === 'function') onStopChange(current, true);
+  }
+
+  function mkBtn(text, delta) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    b.addEventListener('click', () => commit(current + delta));
+    return b;
+  }
+
+  stepper.append(
+    mkBtn('−50', -50),
+    mkBtn('−10', -10),
+    input,
+    mkBtn('+10', 10),
+    mkBtn('+50', 50),
+  );
+
   input.addEventListener('change', () => {
     const v = parseInt(input.value, 10);
-    if (isNaN(v) || v < min || v > max) { input.value = value; return; }
-    value = v;
-    post('/api/config', {ch, [key]: v});
+    if (isNaN(v)) { input.value = current; return; }
+    commit(v);
   });
-  wrap.appendChild(input);
-  return wrap;
+
+  row.append(top, stepper);
+  refreshHint();
+  row.refreshHint = refreshHint;
+  row.getValue = () => current;
+  row.setStopAware = refreshHint;
+  return row;
 }
 
 function showGate(msg) {
@@ -613,7 +904,11 @@ function buildUI(info) {
   const cards = document.getElementById('cards');
   cards.replaceChildren();
   document.getElementById('cut').checked = info.config.cut_signal;
+  document.getElementById('latch').checked = latchMode;
+  updateModeHint();
+  renderHardware(info.hardware);
   const labels = info.labels || {};
+
   info.channels.forEach(ch => {
     const c = info.config.channels[String(ch)];
     const name = labels[String(ch)] || ('Channel ' + ch);
@@ -630,26 +925,48 @@ function buildUI(info) {
     btns.className = 'btns';
     const back = document.createElement('button');
     back.type = 'button';
+    back.dataset.ch = ch;
+    back.dataset.dir = 'back';
     back.textContent = '\\u25C0 Back';
     const forth = document.createElement('button');
     forth.type = 'button';
+    forth.dataset.ch = ch;
+    forth.dataset.dir = 'forth';
     forth.textContent = 'Forth \\u25B6';
     btns.append(back, forth);
     bindHold(back, ch, 'back');
     bindHold(forth, ch, 'forth');
+    if (info.running && info.running[String(ch)]) {
+      setButtonState(ch, info.running[String(ch)]);
+    }
 
     const cal = document.createElement('details');
     cal.className = 'cal';
     const summary = document.createElement('summary');
-    summary.textContent = 'Calibrate pulses';
-    const fields = document.createElement('div');
-    fields.className = 'fields';
-    fields.append(
-      makeField('Back', ch, 'back', c.back, info.min_us, info.max_us),
-      makeField('Stop', ch, 'stop', c.stop, info.min_us, info.max_us),
-      makeField('Forth', ch, 'forth', c.forth, info.min_us, info.max_us)
-    );
-    cal.append(summary, fields);
+    summary.textContent = 'Calibrate speed pulses';
+    const help = document.createElement('p');
+    help.className = 'cal-help';
+    help.textContent = 'Stop is “don’t spin.” Back/Forth are speeds away from Stop. '
+      + 'A change of ~10 µs is tiny; ~30–50 µs is usually noticeable; 100+ µs is clearly faster.';
+
+    let stopVal = c.stop;
+    const pulseGrid = document.createElement('div');
+    pulseGrid.className = 'pulse-grid';
+
+    const getStop = () => stopVal;
+    const backRow = makeStepper('Back', ch, 'back', c.back, stopVal, info.min_us, info.max_us, getStop);
+    const forthRow = makeStepper('Forth', ch, 'forth', c.forth, stopVal, info.min_us, info.max_us, getStop);
+    const stopRow = makeStepper('Stop', ch, 'stop', c.stop, stopVal, info.min_us, info.max_us, (v, isSet) => {
+      if (isSet) {
+        stopVal = v;
+        backRow.setStopAware();
+        forthRow.setStopAware();
+      }
+      return stopVal;
+    });
+
+    pulseGrid.append(backRow, stopRow, forthRow);
+    cal.append(summary, help, pulseGrid);
 
     joint.append(head, btns, cal);
     cards.appendChild(joint);
@@ -685,8 +1002,21 @@ document.getElementById('unlock').addEventListener('click', () => {
 document.getElementById('token').addEventListener('keydown', e => {
   if (e.key === 'Enter') unlock(document.getElementById('token').value);
 });
-document.getElementById('stopall').addEventListener('click', () => post('/api/stop', {all: true}));
+document.getElementById('stopall').addEventListener('click', () => {
+  Object.keys(active).forEach(ch => setButtonState(Number(ch), null));
+  post('/api/stop', {all: true});
+});
 document.getElementById('cut').addEventListener('change', e => post('/api/config', {cut_signal: e.target.checked}));
+document.getElementById('latch').addEventListener('change', e => {
+  latchMode = e.target.checked;
+  sessionStorage.setItem(LATCH_KEY, latchMode ? '1' : '0');
+  updateModeHint();
+  // Leaving lock mode: stop anything that was latched running.
+  if (!latchMode) {
+    Object.keys(active).forEach(ch => setButtonState(Number(ch), null));
+    post('/api/stop', {all: true});
+  }
+});
 
 if (token) {
   unlock(token);
@@ -703,7 +1033,7 @@ def main():
     global cfg, API_TOKEN
     cfg = load_config()
     API_TOKEN = load_or_create_token()
-    init_hardware()
+    ok = init_hardware()
 
     with lock:
         for c in CHANNELS:
@@ -714,6 +1044,11 @@ def main():
     if not os.environ.get("SERVO_TOKEN"):
         print("Token file:", TOKEN_FILE)
     print("Joints:", ", ".join(f"{ch}:{JOINTS[ch]}" for ch in CHANNELS))
+    if ok:
+        print(f"PCA9685 connected at {hardware['address']}")
+    else:
+        print(f"WARNING: no PCA9685 at {hardware['address']} — UI running in demo mode")
+        print("  ", hardware["error"])
     print("Open http://<pi-ip>:5000 and enter the token once.")
 
     try:
@@ -721,8 +1056,14 @@ def main():
     finally:
         with lock:
             for c in CHANNELS:
-                pca.channels[c].duty_cycle = 0
-        pca.deinit()
+                running[c] = None
+                latched[c] = False
+                cut_channel(c)
+            if pca is not None:
+                try:
+                    pca.deinit()
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":
