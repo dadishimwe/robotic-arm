@@ -1,0 +1,17 @@
+{
+  "name": "Arm Control",
+  "short_name": "Arm",
+  "description": "PCA9685 robotic arm servo panel",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f141a",
+  "theme_color": "#0f7a5a",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -2,12 +2,21 @@
 import threading
 import time
 
-from config import CHANNELS, HEARTBEAT_TIMEOUT, MIN_US, MAX_US, PCA_ADDRESS
+from config import (
+    CHANNELS,
+    HEARTBEAT_TIMEOUT,
+    MIN_US,
+    MAX_US,
+    PCA_ADDRESS,
+    clamp_drive_pulse,
+    effective_direction,
+)
 
 lock = threading.Lock()
 running = {ch: None for ch in CHANNELS}
 latched = {ch: False for ch in CHANNELS}
 last_beat = {ch: 0.0 for ch in CHANNELS}
+was_connected = False
 
 pca = None
 cfg = None
@@ -15,6 +24,7 @@ hardware = {
     "connected": False,
     "address": f"0x{PCA_ADDRESS:02x}",
     "error": "Hardware not initialized yet",
+    "lost": False,
 }
 
 
@@ -29,13 +39,20 @@ def hardware_payload():
         "address": hardware["address"],
         "error": hardware["error"],
         "demo_mode": not hardware["connected"],
+        "lost": bool(hardware.get("lost")),
     }
 
 
 def set_hardware_status(connected, error=None):
+    global was_connected
     hardware["connected"] = bool(connected)
     hardware["address"] = f"0x{PCA_ADDRESS:02x}"
     hardware["error"] = None if connected else (error or "PCA9685 not found")
+    if connected:
+        hardware["lost"] = False
+        was_connected = True
+    elif was_connected:
+        hardware["lost"] = True
 
 
 def init_hardware():
@@ -68,18 +85,57 @@ def init_hardware():
         return False
 
 
+def probe_still_connected():
+    """Best-effort mid-session check used by the status poller."""
+    global pca
+    if pca is None:
+        if was_connected:
+            set_hardware_status(False, hardware.get("error") or "PCA9685 connection lost")
+        return False
+    try:
+        # Reading mode register is enough to detect a bus drop on many boards.
+        _ = pca.channels[0].duty_cycle
+        return True
+    except Exception as exc:
+        with lock:
+            try:
+                pca.deinit()
+            except Exception:
+                pass
+            pca = None
+            set_hardware_status(False, f"PCA9685 connection lost: {exc}")
+        return False
+
+
 def set_us(ch, us):
     """Drive a channel if hardware is present. Safe no-op otherwise."""
     if pca is None:
         return
     us = max(MIN_US, min(MAX_US, int(us)))
-    pca.channels[ch].duty_cycle = int((us / 20000) * 65535)
+    try:
+        pca.channels[ch].duty_cycle = int((us / 20000) * 65535)
+    except Exception as exc:
+        set_hardware_status(False, f"PCA9685 write failed: {exc}")
 
 
 def cut_channel(ch):
     if pca is None:
         return
-    pca.channels[ch].duty_cycle = 0
+    try:
+        pca.channels[ch].duty_cycle = 0
+    except Exception as exc:
+        set_hardware_status(False, f"PCA9685 write failed: {exc}")
+
+
+def drive_pulse(ch, pulse_key):
+    """Apply a named pulse with soft speed limiting."""
+    raw = cfg["channels"][str(ch)][pulse_key]
+    set_us(ch, clamp_drive_pulse(cfg, ch, pulse_key, raw))
+
+
+def drive_direction(ch, direction):
+    pulse_key = effective_direction(cfg, ch, direction)
+    drive_pulse(ch, pulse_key)
 
 
 def release(ch):
@@ -89,15 +145,58 @@ def release(ch):
     if cfg["cut_signal"]:
         cut_channel(ch)
     else:
-        set_us(ch, cfg["channels"][str(ch)]["stop"])
+        drive_pulse(ch, "stop")
+
+
+def stop_all():
+    for ch in CHANNELS:
+        release(ch)
+
+
+def run_channel(ch, direction, use_latch):
+    running[ch] = direction
+    latched[ch] = use_latch
+    last_beat[ch] = time.monotonic()
+    drive_direction(ch, direction)
+
+
+def self_test(dwell_s=0.25):
+    """Brief twitch each joint. Caller must hold claim; runs outside lock between moves."""
+    results = []
+    if pca is None:
+        return False, "No PCA9685 connected", results
+
+    for ch in CHANNELS:
+        with lock:
+            run_channel(ch, "forth", True)
+        time.sleep(dwell_s)
+        with lock:
+            run_channel(ch, "back", True)
+        time.sleep(dwell_s)
+        with lock:
+            release(ch)
+        results.append({"ch": ch, "ok": hardware["connected"]})
+        if not hardware["connected"]:
+            return False, hardware["error"], results
+        time.sleep(0.1)
+
+    return True, None, results
+
+
+def motion_snapshot():
+    any_latched = any(latched[ch] for ch in CHANNELS)
+    any_running = any(running[ch] for ch in CHANNELS)
+    return {
+        "running": {str(ch): running[ch] for ch in CHANNELS},
+        "latched": {str(ch): latched[ch] for ch in CHANNELS},
+        "any_latched": any_latched,
+        "any_running": any_running,
+    }
 
 
 def shutdown():
     with lock:
-        for ch in CHANNELS:
-            running[ch] = None
-            latched[ch] = False
-            cut_channel(ch)
+        stop_all()
         if pca is not None:
             try:
                 pca.deinit()

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Arm Control">
+  <rect width="128" height="128" rx="28" fill="#0f7a5a"/>
+  <path d="M34 78c18-28 42-40 60-44" fill="none" stroke="#e8eef4" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="94" cy="34" r="10" fill="#e8eef4"/>
+  <circle cx="34" cy="78" r="12" fill="#b7f0d8"/>
+</svg>

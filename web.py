@@ -1,14 +1,21 @@
 """Flask routes for the arm control panel."""
 import secrets
-import time
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
+import claim
+import feedback
 import hardware as hw
-from config import CHANNELS, JOINTS, MIN_US, MAX_US, save_config
+import sequences
+from config import (
+    CHANNELS,
+    MIN_US,
+    MAX_US,
+    clamp_drive_pulse,
+    save_config,
+)
 
 API_TOKEN = None
-
 app = Flask(__name__)
 
 
@@ -19,8 +26,18 @@ def set_api_token(token):
 
 def require_token():
     provided = request.headers.get("X-Servo-Token") or request.args.get("token") or ""
-    if not secrets.compare_digest(provided, API_TOKEN):
+    if not secrets.compare_digest(provided, API_TOKEN or ""):
         return jsonify(error="unauthorized"), 401
+    return None
+
+
+def claim_id_header():
+    return request.headers.get("X-Claim-Id") or ""
+
+
+def require_claim():
+    if not claim.owns(claim_id_header()):
+        return jsonify(error="claim required", claim=claim.payload()), 409
     return None
 
 
@@ -31,10 +48,41 @@ def parse_json():
     return data
 
 
+def public_state():
+    motion = hw.motion_snapshot()
+    return {
+        "hardware": hw.hardware_payload(),
+        "claim": claim.payload(),
+        "sequence": sequences.status_payload(),
+        "feedback": feedback.status_payload(),
+        **motion,
+        "config": {
+            "cut_signal": hw.cfg["cut_signal"],
+            "max_offset_us": hw.cfg["max_offset_us"],
+            "labels": hw.cfg["labels"],
+            "reversed": hw.cfg["reversed"],
+            "channels": hw.cfg["channels"],
+            "presets": {
+                name: {"label": p["label"]} for name, p in hw.cfg.get("presets", {}).items()
+            },
+            "sequences": {
+                name: {"label": s["label"]} for name, s in hw.cfg.get("sequences", {}).items()
+            },
+            "limits": hw.cfg.get("limits"),
+            "encoders": hw.cfg.get("encoders"),
+        },
+        "channels": CHANNELS,
+        "min_us": MIN_US,
+        "max_us": MAX_US,
+    }
+
+
 @app.before_request
 def check_api_auth():
     if request.path.startswith("/api/"):
-        return require_token()
+        denied = require_token()
+        if denied:
+            return denied
 
 
 @app.get("/")
@@ -42,19 +90,24 @@ def index():
     return render_template("index.html")
 
 
+@app.get("/sw.js")
+def service_worker():
+    # Served from site root so the PWA worker can control the whole origin.
+    return send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+
+
 @app.get("/api/config")
 def api_get_config():
     with hw.lock:
-        return jsonify(
-            channels=CHANNELS,
-            labels={str(ch): JOINTS[ch] for ch in CHANNELS},
-            config=hw.cfg,
-            min_us=MIN_US,
-            max_us=MAX_US,
-            hardware=hw.hardware_payload(),
-            running={str(ch): hw.running[ch] for ch in CHANNELS},
-            latched={str(ch): hw.latched[ch] for ch in CHANNELS},
-        )
+        hw.probe_still_connected()
+        return jsonify(public_state())
+
+
+@app.get("/api/status")
+def api_status():
+    with hw.lock:
+        hw.probe_still_connected()
+        return jsonify(public_state())
 
 
 @app.post("/api/hardware/retry")
@@ -65,11 +118,40 @@ def api_hardware_retry():
             for c in CHANNELS:
                 if hw.running[c] is None:
                     hw.release(c)
-        return jsonify(ok=ok, hardware=hw.hardware_payload())
+        return jsonify(ok=ok, **public_state())
+
+
+@app.post("/api/claim")
+def api_claim():
+    try:
+        data = parse_json()
+    except ValueError:
+        data = {}
+    claim_id, payload = claim.acquire(data.get("name", "Operator"))
+    if not claim_id:
+        return jsonify(error="controls claimed by someone else", claim=payload), 409
+    return jsonify(ok=True, claim_id=claim_id, claim=payload)
+
+
+@app.post("/api/claim/heartbeat")
+def api_claim_heartbeat():
+    ok, payload = claim.refresh(claim_id_header())
+    if not ok:
+        return jsonify(error="claim lost", claim=payload), 409
+    return jsonify(ok=True, claim=payload)
+
+
+@app.post("/api/claim/release")
+def api_claim_release():
+    ok, payload = claim.release(claim_id_header())
+    return jsonify(ok=ok, claim=payload)
 
 
 @app.post("/api/config")
 def api_set_config():
+    denied = require_claim()
+    if denied:
+        return denied
     try:
         data = parse_json()
         with hw.lock:
@@ -78,7 +160,42 @@ def api_set_config():
                 for c in CHANNELS:
                     if hw.running[c] is None:
                         hw.release(c)
-            if "ch" in data:
+
+            if "max_offset_us" in data:
+                hw.cfg["max_offset_us"] = max(20, min(1000, int(data["max_offset_us"])))
+
+            if "label" in data and "ch" in data:
+                ch = int(data["ch"])
+                if ch not in CHANNELS:
+                    raise ValueError("bad channel")
+                label = str(data["label"]).strip() or hw.cfg["labels"][str(ch)]
+                hw.cfg["labels"][str(ch)] = label[:32]
+
+            if "reversed" in data and "ch" in data:
+                ch = int(data["ch"])
+                if ch not in CHANNELS:
+                    raise ValueError("bad channel")
+                hw.cfg["reversed"][str(ch)] = bool(data["reversed"])
+                if hw.running[ch] in ("back", "forth"):
+                    hw.drive_direction(ch, hw.running[ch])
+
+            if "limits" in data and isinstance(data["limits"], dict):
+                lim = data["limits"]
+                if "enabled" in lim:
+                    hw.cfg["limits"]["enabled"] = bool(lim["enabled"])
+                if "active_high" in lim:
+                    hw.cfg["limits"]["active_high"] = bool(lim["active_high"])
+                if "pins" in lim and isinstance(lim["pins"], dict):
+                    for ch in CHANNELS:
+                        key = str(ch)
+                        if key in lim["pins"]:
+                            pin = lim["pins"][key]
+                            hw.cfg["limits"]["pins"][key] = (
+                                None if pin in (None, "", False) else int(pin)
+                            )
+                feedback.reconfigure()
+
+            if "ch" in data and any(k in data for k in ("back", "stop", "forth")):
                 ch = int(data["ch"])
                 if ch not in CHANNELS:
                     raise ValueError("bad channel")
@@ -88,18 +205,26 @@ def api_set_config():
                         if not MIN_US <= val <= MAX_US:
                             raise ValueError("pulse out of range")
                         hw.cfg["channels"][str(ch)][key] = val
+                for key in ("back", "forth"):
+                    hw.cfg["channels"][str(ch)][key] = clamp_drive_pulse(
+                        hw.cfg, ch, key, hw.cfg["channels"][str(ch)][key]
+                    )
                 if hw.running[ch] is None:
                     hw.release(ch)
                 elif hw.running[ch] in ("back", "forth"):
-                    hw.set_us(ch, hw.cfg["channels"][str(ch)][hw.running[ch]])
+                    hw.drive_direction(ch, hw.running[ch])
+
             save_config(hw.cfg)
-        return jsonify(ok=True, hardware=hw.hardware_payload())
+        return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
 
 
 @app.post("/api/run")
 def api_run():
+    denied = require_claim()
+    if denied:
+        return denied
     try:
         data = parse_json()
         ch, direction = int(data["ch"]), data["dir"]
@@ -107,32 +232,104 @@ def api_run():
             raise ValueError("bad request")
         use_latch = bool(data.get("latch"))
         with hw.lock:
-            hw.running[ch] = direction
-            hw.latched[ch] = use_latch
-            hw.last_beat[ch] = time.monotonic()
-            hw.set_us(ch, hw.cfg["channels"][str(ch)][direction])
-        return jsonify(
-            ok=True,
-            hardware=hw.hardware_payload(),
-            demo_mode=not hw.hardware["connected"],
-        )
+            if (feedback.status_payload()["limits"]["triggered"] or {}).get(str(ch)):
+                hw.release(ch)
+                return jsonify(error="limit switch active", **public_state()), 409
+            hw.run_channel(ch, direction, use_latch)
+            claim.refresh(claim_id_header())
+        return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
 
 
 @app.post("/api/stop")
 def api_stop():
+    # E-stop / stop always allowed with API token (no claim required).
     try:
         data = parse_json()
         with hw.lock:
-            if data.get("all"):
-                for c in CHANNELS:
-                    hw.release(c)
+            if data.get("all") or data.get("estop"):
+                sequences.stop()
+                hw.stop_all()
             else:
                 ch = int(data["ch"])
                 if ch not in CHANNELS:
                     raise ValueError("bad channel")
                 hw.release(ch)
-        return jsonify(ok=True, hardware=hw.hardware_payload())
+        return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
+
+
+@app.post("/api/presets/<name>/save")
+def api_preset_save(name):
+    denied = require_claim()
+    if denied:
+        return denied
+    name = str(name)[:40]
+    try:
+        data = parse_json()
+    except ValueError:
+        data = {}
+    with hw.lock:
+        label = str(data.get("label") or name)[:40]
+        hw.cfg.setdefault("presets", {})[name] = {
+            "label": label,
+            "channels": {k: dict(v) for k, v in hw.cfg["channels"].items()},
+        }
+        save_config(hw.cfg)
+    return jsonify(ok=True, **public_state())
+
+
+@app.post("/api/presets/<name>/apply")
+def api_preset_apply(name):
+    denied = require_claim()
+    if denied:
+        return denied
+    with hw.lock:
+        preset = (hw.cfg.get("presets") or {}).get(name)
+        if not preset:
+            return jsonify(error="unknown preset"), 404
+        for ch in CHANNELS:
+            key = str(ch)
+            src = preset["channels"].get(key) or hw.cfg["channels"][key]
+            for pulse_key in ("back", "stop", "forth"):
+                hw.cfg["channels"][key][pulse_key] = int(src[pulse_key])
+            for pulse_key in ("back", "forth"):
+                hw.cfg["channels"][key][pulse_key] = clamp_drive_pulse(
+                    hw.cfg, ch, pulse_key, hw.cfg["channels"][key][pulse_key]
+                )
+            if hw.running[ch] is None:
+                hw.release(ch)
+        save_config(hw.cfg)
+    return jsonify(ok=True, **public_state())
+
+
+@app.post("/api/sequences/<name>/run")
+def api_sequence_run(name):
+    denied = require_claim()
+    if denied:
+        return denied
+    try:
+        status = sequences.start(hw, name)
+        return jsonify(ok=True, sequence=status, **public_state())
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.post("/api/sequences/stop")
+def api_sequence_stop():
+    sequences.stop()
+    with hw.lock:
+        hw.stop_all()
+    return jsonify(ok=True, **public_state())
+
+
+@app.post("/api/selftest")
+def api_selftest():
+    denied = require_claim()
+    if denied:
+        return denied
+    sequences.stop()
+    ok, error, results = hw.self_test()
+    return jsonify(ok=ok, error=error, results=results, **public_state()), (200 if ok else 409)

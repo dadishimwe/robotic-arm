@@ -1,9 +1,15 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f7a5a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Arm Control">
 <title>Arm Control</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -21,28 +27,64 @@
 
   <div id="app">
     <div id="hwBanner" class="banner" role="status"></div>
-    <div class="toolbar">
+    <div id="claimBanner" class="banner" role="status"></div>
+
+    <div class="toolbar" id="toolbar">
       <div class="toolbar-left">
         <h1>Arm Control</h1>
         <p class="sub" id="modeHint">Hold to move · release to stop</p>
       </div>
       <div class="toolbar-right">
-        <label class="check">
-          <input type="checkbox" id="latch">
-          Lock controls
+        <label class="check"><input type="checkbox" id="latch"> Lock motion</label>
+        <label class="check"><input type="checkbox" id="cut"> Cut signal</label>
+        <label class="field theme-field">Theme
+          <select id="theme">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
         </label>
-        <label class="check">
-          <input type="checkbox" id="cut">
-          Cut signal when stopped
-        </label>
-        <button class="stopall" id="stopall" type="button">STOP ALL</button>
+        <button class="ghost" id="claimBtn" type="button">Claim controls</button>
+        <button class="stopall" id="stopall" type="button">E-STOP</button>
       </div>
     </div>
+
+    <div id="statusStrip" class="status-strip" aria-live="polite"></div>
+
+    <section class="panel tools">
+      <div class="tools-grid">
+        <div>
+          <h3>Presets</h3>
+          <div id="presetList" class="chip-row"></div>
+          <div class="inline-actions">
+            <input id="presetName" type="text" placeholder="preset id" maxlength="40">
+            <button class="ghost" id="presetSave" type="button">Save current</button>
+          </div>
+        </div>
+        <div>
+          <h3>Sequences</h3>
+          <div id="sequenceList" class="chip-row"></div>
+          <button class="ghost" id="sequenceStop" type="button">Stop sequence</button>
+        </div>
+        <div>
+          <h3>Safety</h3>
+          <label class="field">Max speed offset (µs from Stop)
+            <input id="maxOffset" type="number" min="20" max="1000" step="10">
+          </label>
+          <div class="inline-actions">
+            <button class="ghost" id="selfTest" type="button">Startup self-test</button>
+          </div>
+          <p class="note" id="encoderNote"></p>
+        </div>
+      </div>
+    </section>
+
     <div class="grid" id="cards"></div>
     <p class="note footer-note">
-      Pulses are in microseconds. For continuous-rotation servos, values near the Stop
-      pulse crawl slowly; about 30–100 µs away is usually a clear speed change. Farther
-      from Stop = faster. If a direction feels reversed, swap Back and Forth.
+      Continuous-rotation servos use pulse width as speed, not angle. Near Stop = crawl;
+      ~30–50 µs away is usually noticeable; 100+ µs is clearly faster. Soft max offset
+      caps how far Back/Forth can sit from Stop. Limit switches (optional GPIO) force-stop
+      a joint; encoders are reserved for a later true-hold upgrade.
     </p>
   </div>
   <div id="status"></div>
@@ -51,4 +93,3 @@
 <script src="/static/app.js"></script>
 </body>
 </html>
-

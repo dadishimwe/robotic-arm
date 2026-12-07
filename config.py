@@ -4,7 +4,7 @@ import os
 import secrets
 import tempfile
 
-# Channel index -> joint label (edit names to match your arm)
+# Default labels (overridable in saved config)
 JOINTS = {
     0: "Base",
     1: "Shoulder",
@@ -17,36 +17,143 @@ CHANNELS = list(JOINTS.keys())
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, "servo_config.json")
 TOKEN_FILE = os.path.join(BASE_DIR, "servo_token.txt")
-HEARTBEAT_TIMEOUT = 0.6  # seconds without a hold heartbeat before auto-stop
+HEARTBEAT_TIMEOUT = 0.6
+CLAIM_TIMEOUT = 8.0
 MIN_US, MAX_US = 500, 2500
+DEFAULT_MAX_OFFSET_US = 400
 PCA_ADDRESS = 0x40
 
 
+def _default_channels():
+    return {str(ch): {"back": 1500, "stop": 1600, "forth": 1800} for ch in CHANNELS}
+
+
+def _default_presets(channels):
+    return {
+        "home": {"label": "Home", "channels": {k: dict(v) for k, v in channels.items()}},
+        "reach": {"label": "Reach", "channels": {k: dict(v) for k, v in channels.items()}},
+        "fold": {"label": "Fold", "channels": {k: dict(v) for k, v in channels.items()}},
+    }
+
+
+def _default_sequences():
+    return {
+        "demo": {
+            "label": "Demo wave",
+            "steps": [
+                {"ch": 0, "dir": "forth", "ms": 800},
+                {"ch": 0, "dir": "back", "ms": 800},
+                {"action": "stop", "ch": 0},
+                {"wait": 300},
+                {"ch": 1, "dir": "forth", "ms": 600},
+                {"ch": 1, "dir": "back", "ms": 600},
+                {"action": "stop_all"},
+            ],
+        }
+    }
+
+
 def default_config():
+    channels = _default_channels()
     return {
         "cut_signal": False,
-        "channels": {
-            str(ch): {"back": 1500, "stop": 1600, "forth": 1800} for ch in CHANNELS
+        "max_offset_us": DEFAULT_MAX_OFFSET_US,
+        "labels": {str(ch): JOINTS[ch] for ch in CHANNELS},
+        "reversed": {str(ch): False for ch in CHANNELS},
+        "channels": channels,
+        "presets": _default_presets(channels),
+        "sequences": _default_sequences(),
+        "limits": {
+            "enabled": False,
+            "active_high": False,
+            "pins": {str(ch): None for ch in CHANNELS},
+        },
+        "encoders": {
+            "enabled": False,
+            "note": "Hook quadrature/absolute encoders here later for true hold/soft-stop.",
         },
     }
 
 
-def load_config():
+def _clamp_pulse(val):
+    return max(MIN_US, min(MAX_US, int(val)))
+
+
+def merge_saved(saved):
     loaded = default_config()
+    if not isinstance(saved, dict):
+        return loaded
+
+    loaded["cut_signal"] = bool(saved.get("cut_signal", False))
+    if "max_offset_us" in saved:
+        loaded["max_offset_us"] = max(20, min(1000, int(saved["max_offset_us"])))
+
+    for ch in CHANNELS:
+        key = str(ch)
+        if key in (saved.get("labels") or {}):
+            label = str(saved["labels"][key]).strip() or JOINTS[ch]
+            loaded["labels"][key] = label[:32]
+        if key in (saved.get("reversed") or {}):
+            loaded["reversed"][key] = bool(saved["reversed"][key])
+        ch_cfg = (saved.get("channels") or {}).get(key, {})
+        for pulse_key in ("back", "stop", "forth"):
+            if pulse_key in ch_cfg:
+                loaded["channels"][key][pulse_key] = _clamp_pulse(ch_cfg[pulse_key])
+
+    limits = saved.get("limits") or {}
+    loaded["limits"]["enabled"] = bool(limits.get("enabled", False))
+    loaded["limits"]["active_high"] = bool(limits.get("active_high", False))
+    for ch in CHANNELS:
+        pin = (limits.get("pins") or {}).get(str(ch))
+        loaded["limits"]["pins"][str(ch)] = None if pin in (None, "", False) else int(pin)
+
+    enc = saved.get("encoders") or {}
+    loaded["encoders"]["enabled"] = bool(enc.get("enabled", False))
+    if enc.get("note"):
+        loaded["encoders"]["note"] = str(enc["note"])[:200]
+
+    presets = saved.get("presets")
+    if isinstance(presets, dict) and presets:
+        loaded["presets"] = {}
+        for name, preset in presets.items():
+            if not isinstance(preset, dict):
+                continue
+            clean = {"label": str(preset.get("label") or name)[:40], "channels": {}}
+            src = preset.get("channels") or {}
+            for ch in CHANNELS:
+                key = str(ch)
+                base = dict(loaded["channels"][key])
+                if key in src:
+                    for pulse_key in ("back", "stop", "forth"):
+                        if pulse_key in src[key]:
+                            base[pulse_key] = _clamp_pulse(src[key][pulse_key])
+                clean["channels"][key] = base
+            loaded["presets"][str(name)[:40]] = clean
+
+    sequences = saved.get("sequences")
+    if isinstance(sequences, dict) and sequences:
+        loaded["sequences"] = {}
+        for name, seq in sequences.items():
+            if not isinstance(seq, dict):
+                continue
+            steps = seq.get("steps") or []
+            if not isinstance(steps, list):
+                continue
+            loaded["sequences"][str(name)[:40]] = {
+                "label": str(seq.get("label") or name)[:40],
+                "steps": steps[:100],
+            }
+
+    return loaded
+
+
+def load_config():
     try:
         with open(CONFIG_FILE) as f:
             saved = json.load(f)
-        loaded["cut_signal"] = bool(saved.get("cut_signal", False))
-        for ch in CHANNELS:
-            ch_cfg = saved.get("channels", {}).get(str(ch), {})
-            for key in ("back", "stop", "forth"):
-                if key in ch_cfg:
-                    val = int(ch_cfg[key])
-                    if MIN_US <= val <= MAX_US:
-                        loaded["channels"][str(ch)][key] = val
+        return merge_saved(saved)
     except (FileNotFoundError, ValueError, TypeError, OSError):
-        pass
-    return loaded
+        return default_config()
 
 
 def save_config(cfg):
@@ -86,3 +193,22 @@ def load_or_create_token():
     except OSError:
         pass
     return token
+
+
+def effective_direction(cfg, ch, direction):
+    """Map UI direction to stored pulse key, applying per-joint reverse."""
+    if direction not in ("back", "forth"):
+        raise ValueError("bad direction")
+    if cfg["reversed"].get(str(ch)):
+        return "forth" if direction == "back" else "back"
+    return direction
+
+
+def clamp_drive_pulse(cfg, ch, pulse_key, us):
+    """Clamp a drive pulse to soft max offset from stop (stop itself unchanged)."""
+    us = _clamp_pulse(us)
+    if pulse_key == "stop":
+        return us
+    stop = cfg["channels"][str(ch)]["stop"]
+    max_off = int(cfg.get("max_offset_us") or DEFAULT_MAX_OFFSET_US)
+    return max(stop - max_off, min(stop + max_off, us))

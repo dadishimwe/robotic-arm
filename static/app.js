@@ -1,17 +1,40 @@
 const HOLD_INTERVAL = 200;
+const STATUS_INTERVAL = 1000;
+const CLAIM_HEARTBEAT = 3000;
 const TOKEN_KEY = 'servo_token';
 const LATCH_KEY = 'servo_latch';
+const CLAIM_KEY = 'servo_claim';
+const THEME_KEY = 'servo_theme';
+const NAME_KEY = 'servo_operator';
+
 const statusEl = document.getElementById('status');
 const gateEl = document.getElementById('gate');
 const appEl = document.getElementById('app');
 const hwBanner = document.getElementById('hwBanner');
+const claimBanner = document.getElementById('claimBanner');
 const modeHint = document.getElementById('modeHint');
+const toolbar = document.getElementById('toolbar');
+const statusStrip = document.getElementById('statusStrip');
+const claimBtn = document.getElementById('claimBtn');
+
 let token = sessionStorage.getItem(TOKEN_KEY) || '';
+let claimId = sessionStorage.getItem(CLAIM_KEY) || '';
 let latchMode = sessionStorage.getItem(LATCH_KEY) === '1';
-let hardware = { connected: false, address: '0x40', error: null, demo_mode: true };
-const active = {}; // ch -> 'back' | 'forth' | null
+let state = null;
+const active = {};
+let statusTimer = null;
+let claimTimer = null;
+let building = false;
 
 function setStatus(msg) { statusEl.textContent = msg || ''; }
+
+function applyTheme(theme) {
+  const value = theme || 'system';
+  document.documentElement.dataset.theme = value;
+  localStorage.setItem(THEME_KEY, value);
+  const sel = document.getElementById('theme');
+  if (sel) sel.value = value;
+}
 
 function updateModeHint() {
   modeHint.textContent = latchMode
@@ -19,71 +42,64 @@ function updateModeHint() {
     : 'Hold to move · release to stop';
 }
 
-function renderHardware(hw) {
-  hardware = hw || hardware;
-  if (hardware.connected) {
-    hwBanner.className = 'banner ok show';
-    hwBanner.innerHTML = '<div><strong>PCA9685 connected</strong>I2C device found at '
-      + hardware.address + '.</div>';
-    return;
-  }
-  hwBanner.className = 'banner warn show';
-  const err = hardware.error || ('No I2C device at address: ' + hardware.address);
-  hwBanner.innerHTML = ''
-    + '<div><strong>No PCA9685 detected</strong>'
-    + 'UI is in demo mode. Motors will not move until the board is connected at '
-    + hardware.address + '.<br><span style="opacity:.85">' + err + '</span></div>'
-    + '<button type="button" id="retryHw">Retry connect</button>';
-  const btn = document.getElementById('retryHw');
-  if (btn) btn.addEventListener('click', retryHardware);
+function headers(extra) {
+  const h = {
+    'Content-Type': 'application/json',
+    'X-Servo-Token': token,
+  };
+  if (claimId) h['X-Claim-Id'] = claimId;
+  return Object.assign(h, extra || {});
 }
 
-async function retryHardware() {
-  const r = await fetch('/api/hardware/retry', {
-    method: 'POST',
-    headers: { 'X-Servo-Token': token, 'Content-Type': 'application/json' },
-    body: '{}',
+async function api(url, options) {
+  const opts = options || {};
+  const r = await fetch(url, {
+    method: opts.method || 'GET',
+    headers: headers(opts.headers),
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
+  const data = await r.json().catch(() => ({}));
   if (r.status === 401) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    token = '';
     showGate('Wrong or missing token.');
-    return;
+    throw new Error('unauthorized');
   }
-  const data = await r.json();
-  renderHardware(data.hardware);
-  setStatus(data.ok ? '' : 'Still no PCA9685 — check wiring and i2cdetect.');
+  if (data.claim && !data.claim.active && claimId) {
+    // Server dropped our claim
+  }
+  if (data.hardware || data.running) applyState(data);
+  if (!r.ok) {
+    const err = new Error(data.error || 'request failed');
+    err.status = r.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
 }
 
 function post(url, body) {
-  return fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Servo-Token': token,
-    },
-    body: JSON.stringify(body),
-  }).then(async r => {
-    if (r.status === 401) throw new Error('unauthorized');
-    const data = await r.json().catch(() => ({}));
-    if (data.hardware) renderHardware(data.hardware);
-    if (!r.ok) throw new Error(data.error || 'request failed');
-    if (!statusEl.textContent.startsWith('Still no')) setStatus('');
-    return data;
-  }).catch(err => {
-    if (err && err.message === 'unauthorized') {
-      sessionStorage.removeItem(TOKEN_KEY);
-      token = '';
-      showGate('Wrong or missing token.');
+  return api(url, { method: 'POST', body: body || {} }).catch((err) => {
+    if (err.message === 'unauthorized') return;
+    if (err.status === 409 && /claim/i.test(err.message || '')) {
+      setStatus('Claim controls first (or wait for the other operator).');
+      renderClaim(err.data && err.data.claim);
       return;
     }
-    setStatus('Connection problem: hold-mode servos stop automatically.');
+    setStatus(err.message || 'Request failed');
   });
 }
 
 function setButtonState(ch, dir) {
   active[ch] = dir;
-  document.querySelectorAll('[data-ch="' + ch + '"]').forEach(btn => {
+  document.querySelectorAll('[data-ch="' + ch + '"]').forEach((btn) => {
     btn.classList.toggle('on', dir && btn.dataset.dir === dir);
   });
+  const tag = document.querySelector('[data-run-tag="' + ch + '"]');
+  if (tag) {
+    tag.textContent = dir ? (dir + (state && state.latched && state.latched[String(ch)] ? ' · latched' : '')) : 'idle';
+    tag.classList.toggle('on', !!dir);
+  }
 }
 
 function speedLabel(delta) {
@@ -96,6 +112,121 @@ function speedLabel(delta) {
   return 'very fast';
 }
 
+function iOwnClaim() {
+  return !!(state && state.claim && state.claim.active && claimId);
+}
+
+function renderHardware(hw) {
+  if (!hw) return;
+  if (hw.connected) {
+    hwBanner.className = 'banner ok show';
+    hwBanner.innerHTML = '<div><strong>PCA9685 connected</strong>I2C device at '
+      + hw.address + '.</div><button type="button" id="retryHw">Recheck</button>';
+  } else {
+    const lost = hw.lost;
+    hwBanner.className = 'banner ' + (lost ? 'danger' : 'warn') + ' show';
+    const title = lost ? 'PCA9685 connection lost' : 'No PCA9685 detected';
+    const err = hw.error || ('No I2C device at address: ' + hw.address);
+    hwBanner.innerHTML = '<div><strong>' + title + '</strong>UI stays up in demo mode. '
+      + 'Motors will not move until the board answers at ' + hw.address + '.'
+      + '<br><span style="opacity:.85">' + err + '</span></div>'
+      + '<button type="button" id="retryHw">Retry connect</button>';
+  }
+  const btn = document.getElementById('retryHw');
+  if (btn) btn.onclick = () => post('/api/hardware/retry', {});
+}
+
+function renderClaim(claimInfo) {
+  const c = claimInfo || (state && state.claim) || { active: false };
+  if (!c.active) {
+    claimBanner.className = 'banner warn show';
+    claimBanner.innerHTML = '<div><strong>Controls unclaimed</strong>Claim before driving so a second browser cannot fight you.</div>';
+    claimBtn.textContent = 'Claim controls';
+    return;
+  }
+  if (claimId) {
+    claimBanner.className = 'banner ok show';
+    claimBanner.innerHTML = '<div><strong>You have control</strong>Held by '
+      + (c.owner || 'you') + ' · refreshes while this tab stays open.</div>';
+    claimBtn.textContent = 'Release controls';
+  } else {
+    claimBanner.className = 'banner danger show';
+    claimBanner.innerHTML = '<div><strong>Controls claimed</strong>Operator “'
+      + (c.owner || 'other') + '” has the arm (' + c.expires_in + 's).</div>';
+    claimBtn.textContent = 'Controls busy';
+  }
+}
+
+function renderStatusStrip() {
+  if (!state) return;
+  const labels = (state.config && state.config.labels) || {};
+  const parts = [];
+  parts.push('<span class="pill ' + (state.hardware.connected ? 'on' : 'warn') + '">'
+    + (state.hardware.connected ? 'Board OK' : 'Demo mode') + '</span>');
+  parts.push('<span class="pill ' + (iOwnClaim() ? 'on' : (state.claim.active ? 'danger' : '')) + '">'
+    + (iOwnClaim() ? 'Claimed by you' : (state.claim.active ? 'Claimed elsewhere' : 'Unclaimed')) + '</span>');
+
+  if (state.sequence && state.sequence.running) {
+    parts.push('<span class="pill on">Sequence: ' + (state.sequence.label || state.sequence.name) + '</span>');
+  }
+
+  (state.channels || []).forEach((ch) => {
+    const run = state.running[String(ch)];
+    const hit = state.feedback && state.feedback.limits && state.feedback.limits.triggered[String(ch)];
+    let cls = 'pill';
+    let text = (labels[String(ch)] || ('CH' + ch)) + ': idle';
+    if (hit) { cls += ' danger'; text = (labels[String(ch)] || ('CH' + ch)) + ': LIMIT'; }
+    else if (run) { cls += ' on'; text = (labels[String(ch)] || ('CH' + ch)) + ': ' + run; }
+    parts.push('<span class="' + cls + '">' + text + '</span>');
+  });
+
+  if (state.feedback && state.feedback.encoders) {
+    const enc = state.feedback.encoders;
+    parts.push('<span class="pill">' + (enc.enabled ? 'Encoders on' : 'Encoders later') + '</span>');
+  }
+  statusStrip.innerHTML = parts.join('');
+  toolbar.classList.toggle('armed', !!(state.any_latched || state.any_running || (state.sequence && state.sequence.running)));
+}
+
+function renderTools() {
+  if (!state || !state.config) return;
+  const presets = state.config.presets || {};
+  const sequences = state.config.sequences || {};
+  const presetList = document.getElementById('presetList');
+  const sequenceList = document.getElementById('sequenceList');
+  presetList.replaceChildren();
+  sequenceList.replaceChildren();
+
+  Object.keys(presets).forEach((name) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip';
+    btn.textContent = presets[name].label || name;
+    btn.onclick = async () => {
+      await post('/api/presets/' + encodeURIComponent(name) + '/apply', {});
+      building = true;
+      buildJoints();
+      building = false;
+    };
+    presetList.appendChild(btn);
+  });
+
+  Object.keys(sequences).forEach((name) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip' + (state.sequence && state.sequence.name === name ? ' active' : '');
+    btn.textContent = sequences[name].label || name;
+    btn.onclick = () => post('/api/sequences/' + encodeURIComponent(name) + '/run', {});
+    sequenceList.appendChild(btn);
+  });
+
+  document.getElementById('maxOffset').value = state.config.max_offset_us;
+  document.getElementById('cut').checked = !!state.config.cut_signal;
+  document.getElementById('encoderNote').textContent =
+    (state.config.encoders && state.config.encoders.note) ||
+    'Encoders are not wired yet; limit switches can still hard-stop a joint.';
+}
+
 function bindHold(btn, ch, dir) {
   let timer = null, holding = false;
 
@@ -105,8 +236,8 @@ function bindHold(btn, ch, dir) {
     holding = true;
     try { btn.setPointerCapture(e.pointerId); } catch (_) {}
     setButtonState(ch, dir);
-    post('/api/run', {ch, dir, latch: false});
-    timer = setInterval(() => post('/api/run', {ch, dir, latch: false}), HOLD_INTERVAL);
+    post('/api/run', { ch, dir, latch: false });
+    timer = setInterval(() => post('/api/run', { ch, dir, latch: false }), HOLD_INTERVAL);
   };
 
   const endHold = () => {
@@ -114,38 +245,34 @@ function bindHold(btn, ch, dir) {
     holding = false;
     clearInterval(timer);
     setButtonState(ch, null);
-    post('/api/stop', {ch});
+    post('/api/stop', { ch });
   };
 
   const tapLatch = (e) => {
     e.preventDefault();
     if (active[ch] === dir) {
       setButtonState(ch, null);
-      post('/api/stop', {ch});
+      post('/api/stop', { ch });
       return;
     }
     setButtonState(ch, dir);
-    post('/api/run', {ch, dir, latch: true});
+    post('/api/run', { ch, dir, latch: true });
   };
 
   btn.addEventListener('pointerdown', (e) => {
-    if (latchMode) {
-      tapLatch(e);
-      return;
-    }
-    startHold(e);
+    if (latchMode) tapLatch(e);
+    else startHold(e);
   });
   btn.addEventListener('pointerup', () => { if (!latchMode) endHold(); });
   btn.addEventListener('pointercancel', () => { if (!latchMode) endHold(); });
   btn.addEventListener('lostpointercapture', () => { if (!latchMode) endHold(); });
-  btn.addEventListener('contextmenu', e => e.preventDefault());
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-function makeStepper(label, ch, key, value, stopValue, min, max, onStopChange) {
+function makeStepper(label, ch, key, value, min, max, getStop) {
   let current = value;
   const row = document.createElement('div');
   row.className = 'pulse-row';
-
   const top = document.createElement('div');
   top.className = 'pulse-row-top';
   const title = document.createElement('strong');
@@ -169,8 +296,7 @@ function makeStepper(label, ch, key, value, stopValue, min, max, onStopChange) {
       hint.textContent = 'center / no spin target';
       return;
     }
-    const stop = typeof onStopChange === 'function' ? onStopChange() : stopValue;
-    const delta = current - stop;
+    const delta = current - getStop();
     const sign = delta > 0 ? '+' : '';
     hint.textContent = sign + delta + ' µs from Stop · ' + speedLabel(delta);
   }
@@ -180,8 +306,7 @@ function makeStepper(label, ch, key, value, stopValue, min, max, onStopChange) {
     current = next;
     input.value = current;
     refreshHint();
-    post('/api/config', {ch, [key]: current});
-    if (key === 'stop' && typeof onStopChange === 'function') onStopChange(current, true);
+    post('/api/config', { ch, [key]: current });
   }
 
   function mkBtn(text, delta) {
@@ -192,14 +317,7 @@ function makeStepper(label, ch, key, value, stopValue, min, max, onStopChange) {
     return b;
   }
 
-  stepper.append(
-    mkBtn('−50', -50),
-    mkBtn('−10', -10),
-    input,
-    mkBtn('+10', 10),
-    mkBtn('+50', 50),
-  );
-
+  stepper.append(mkBtn('−50', -50), mkBtn('−10', -10), input, mkBtn('+10', 10), mkBtn('+50', 50));
   input.addEventListener('change', () => {
     const v = parseInt(input.value, 10);
     if (isNaN(v)) { input.value = current; return; }
@@ -208,44 +326,31 @@ function makeStepper(label, ch, key, value, stopValue, min, max, onStopChange) {
 
   row.append(top, stepper);
   refreshHint();
-  row.refreshHint = refreshHint;
-  row.getValue = () => current;
   row.setStopAware = refreshHint;
+  row.getValue = () => current;
   return row;
 }
 
-function showGate(msg) {
-  gateEl.classList.add('open');
-  appEl.classList.remove('open');
-  setStatus(msg || '');
-}
-
-function showApp() {
-  gateEl.classList.remove('open');
-  appEl.classList.add('open');
-  setStatus('');
-}
-
-function buildUI(info) {
+function buildJoints() {
   const cards = document.getElementById('cards');
   cards.replaceChildren();
-  document.getElementById('cut').checked = info.config.cut_signal;
-  document.getElementById('latch').checked = latchMode;
-  updateModeHint();
-  renderHardware(info.hardware);
-  const labels = info.labels || {};
+  const cfg = state.config;
+  const labels = cfg.labels || {};
 
-  info.channels.forEach(ch => {
-    const c = info.config.channels[String(ch)];
-    const name = labels[String(ch)] || ('Channel ' + ch);
+  state.channels.forEach((ch) => {
+    const c = cfg.channels[String(ch)];
     const joint = document.createElement('section');
     joint.className = 'joint';
+    joint.dataset.joint = ch;
 
     const head = document.createElement('div');
     head.className = 'joint-head';
-    head.innerHTML = '<h2></h2><span class="ch-tag"></span>';
-    head.querySelector('h2').textContent = name;
-    head.querySelector('.ch-tag').textContent = 'CH ' + ch;
+    const title = document.createElement('h2');
+    title.textContent = labels[String(ch)] || ('Channel ' + ch);
+    const meta = document.createElement('div');
+    meta.className = 'joint-meta';
+    meta.innerHTML = '<span class="ch-tag">CH ' + ch + '</span><span class="run-tag" data-run-tag="' + ch + '">idle</span>';
+    head.append(title, meta);
 
     const btns = document.createElement('div');
     btns.className = 'btns';
@@ -262,9 +367,31 @@ function buildUI(info) {
     btns.append(back, forth);
     bindHold(back, ch, 'back');
     bindHold(forth, ch, 'forth');
-    if (info.running && info.running[String(ch)]) {
-      setButtonState(ch, info.running[String(ch)]);
-    }
+
+    const opts = document.createElement('div');
+    opts.className = 'joint-opts';
+    const nameField = document.createElement('label');
+    nameField.className = 'field';
+    nameField.textContent = 'Joint name';
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.maxLength = 32;
+    nameInput.value = labels[String(ch)] || '';
+    nameInput.addEventListener('change', () => {
+      post('/api/config', { ch, label: nameInput.value }).then(() => {
+        if (state && state.config) title.textContent = state.config.labels[String(ch)] || nameInput.value;
+      });
+    });
+    nameField.appendChild(nameInput);
+
+    const rev = document.createElement('label');
+    rev.className = 'check';
+    const revInput = document.createElement('input');
+    revInput.type = 'checkbox';
+    revInput.checked = !!(cfg.reversed && cfg.reversed[String(ch)]);
+    revInput.addEventListener('change', () => post('/api/config', { ch, reversed: revInput.checked }));
+    rev.append(revInput, document.createTextNode(' Reverse direction'));
+    opts.append(nameField, rev);
 
     const cal = document.createElement('details');
     cal.className = 'cal';
@@ -272,31 +399,105 @@ function buildUI(info) {
     summary.textContent = 'Calibrate speed pulses';
     const help = document.createElement('p');
     help.className = 'cal-help';
-    help.textContent = 'Stop is “don’t spin.” Back/Forth are speeds away from Stop. '
-      + 'A change of ~10 µs is tiny; ~30–50 µs is usually noticeable; 100+ µs is clearly faster.';
+    help.textContent = 'Stop is “don’t spin.” Soft max offset caps how far Back/Forth can sit from Stop.';
 
     let stopVal = c.stop;
+    const getStop = () => stopVal;
     const pulseGrid = document.createElement('div');
     pulseGrid.className = 'pulse-grid';
-
-    const getStop = () => stopVal;
-    const backRow = makeStepper('Back', ch, 'back', c.back, stopVal, info.min_us, info.max_us, getStop);
-    const forthRow = makeStepper('Forth', ch, 'forth', c.forth, stopVal, info.min_us, info.max_us, getStop);
-    const stopRow = makeStepper('Stop', ch, 'stop', c.stop, stopVal, info.min_us, info.max_us, (v, isSet) => {
-      if (isSet) {
-        stopVal = v;
+    const backRow = makeStepper('Back', ch, 'back', c.back, state.min_us, state.max_us, getStop);
+    const forthRow = makeStepper('Forth', ch, 'forth', c.forth, state.min_us, state.max_us, getStop);
+    const stopRow = makeStepper('Stop', ch, 'stop', c.stop, state.min_us, state.max_us, getStop);
+    const originalStopCommit = stopRow.querySelector('input');
+    originalStopCommit.addEventListener('change', () => {
+      stopVal = parseInt(originalStopCommit.value, 10) || stopVal;
+      backRow.setStopAware();
+      forthRow.setStopAware();
+    });
+    // Keep stopVal in sync when using stepper buttons on Stop
+    const stopButtons = stopRow.querySelectorAll('button');
+    stopButtons.forEach((b) => b.addEventListener('click', () => {
+      setTimeout(() => {
+        stopVal = stopRow.getValue();
         backRow.setStopAware();
         forthRow.setStopAware();
-      }
-      return stopVal;
-    });
+      }, 0);
+    }));
 
     pulseGrid.append(backRow, stopRow, forthRow);
     cal.append(summary, help, pulseGrid);
-
-    joint.append(head, btns, cal);
+    joint.append(head, btns, opts, cal);
     cards.appendChild(joint);
+
+    if (state.running && state.running[String(ch)]) {
+      setButtonState(ch, state.running[String(ch)]);
+    }
   });
+}
+
+function applyState(data) {
+  const prevChannels = state && JSON.stringify(state.config && state.config.channels);
+  state = Object.assign({}, state || {}, data);
+  if (data.config) state.config = data.config;
+  renderHardware(state.hardware);
+  renderClaim(state.claim);
+  renderStatusStrip();
+  renderTools();
+
+  (state.channels || []).forEach((ch) => {
+    const joint = document.querySelector('[data-joint="' + ch + '"]');
+    const hit = state.feedback && state.feedback.limits && state.feedback.limits.triggered[String(ch)];
+    if (joint) joint.classList.toggle('limit-hit', !!hit);
+    const dir = state.running[String(ch)];
+    if (!building) setButtonState(ch, dir || null);
+  });
+
+  // Rebuild joints only when channel pulse map identity changes from preset apply etc.
+  const nextChannels = JSON.stringify(state.config && state.config.channels);
+  if (!building && prevChannels && nextChannels !== prevChannels) {
+    const cards = document.getElementById('cards');
+    if (cards && cards.children.length) {
+      // Update labels/reverse checkboxes lightly; full rebuild on unlock / preset
+    }
+  }
+}
+
+function showGate(msg) {
+  gateEl.classList.add('open');
+  appEl.classList.remove('open');
+  setStatus(msg || '');
+  stopPolling();
+}
+
+function showApp() {
+  gateEl.classList.remove('open');
+  appEl.classList.add('open');
+  setStatus('');
+  startPolling();
+}
+
+function stopPolling() {
+  clearInterval(statusTimer);
+  clearInterval(claimTimer);
+  statusTimer = null;
+  claimTimer = null;
+}
+
+function startPolling() {
+  stopPolling();
+  statusTimer = setInterval(() => {
+    api('/api/status').catch(() => setStatus('Connection problem: hold-mode servos stop automatically.'));
+  }, STATUS_INTERVAL);
+  claimTimer = setInterval(() => {
+    if (!claimId) return;
+    api('/api/claim/heartbeat', { method: 'POST', body: {} }).catch((err) => {
+      if (err.status === 409) {
+        claimId = '';
+        sessionStorage.removeItem(CLAIM_KEY);
+        renderClaim(err.data && err.data.claim);
+      }
+    });
+  }, CLAIM_HEARTBEAT);
 }
 
 async function unlock(nextToken) {
@@ -305,47 +506,96 @@ async function unlock(nextToken) {
     showGate('Token required.');
     return;
   }
-  const r = await fetch('/api/config', {headers: {'X-Servo-Token': token}});
-  if (r.status === 401) {
-    sessionStorage.removeItem(TOKEN_KEY);
-    token = '';
-    showGate('Wrong token.');
+  try {
+    const info = await api('/api/config');
+    sessionStorage.setItem(TOKEN_KEY, token);
+    building = true;
+    applyState(info);
+    document.getElementById('latch').checked = latchMode;
+    updateModeHint();
+    buildJoints();
+    building = false;
+    showApp();
+    if (claimId) {
+      try {
+        await api('/api/claim/heartbeat', { method: 'POST', body: {} });
+      } catch (_) {
+        claimId = '';
+        sessionStorage.removeItem(CLAIM_KEY);
+        renderClaim(state.claim);
+      }
+    }
+  } catch (err) {
+    if (err.message !== 'unauthorized') showGate('Could not reach the server.');
+  }
+}
+
+async function toggleClaim() {
+  if (claimId) {
+    await post('/api/claim/release', {});
+    claimId = '';
+    sessionStorage.removeItem(CLAIM_KEY);
+    renderClaim(state && state.claim);
     return;
   }
-  if (!r.ok) {
-    showGate('Could not reach the server.');
-    return;
+  const name = localStorage.getItem(NAME_KEY) || 'Operator';
+  try {
+    const data = await api('/api/claim', { method: 'POST', body: { name } });
+    claimId = data.claim_id;
+    sessionStorage.setItem(CLAIM_KEY, claimId);
+    applyState(data);
+  } catch (err) {
+    setStatus(err.message || 'Could not claim controls');
+    if (err.data) renderClaim(err.data.claim);
   }
-  sessionStorage.setItem(TOKEN_KEY, token);
-  const info = await r.json();
-  buildUI(info);
-  showApp();
 }
 
 document.getElementById('unlock').addEventListener('click', () => {
   unlock(document.getElementById('token').value);
 });
-document.getElementById('token').addEventListener('keydown', e => {
+document.getElementById('token').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') unlock(document.getElementById('token').value);
 });
 document.getElementById('stopall').addEventListener('click', () => {
-  Object.keys(active).forEach(ch => setButtonState(Number(ch), null));
-  post('/api/stop', {all: true});
+  Object.keys(active).forEach((ch) => setButtonState(Number(ch), null));
+  post('/api/stop', { all: true, estop: true });
 });
-document.getElementById('cut').addEventListener('change', e => post('/api/config', {cut_signal: e.target.checked}));
-document.getElementById('latch').addEventListener('change', e => {
+document.getElementById('cut').addEventListener('change', (e) => post('/api/config', { cut_signal: e.target.checked }));
+document.getElementById('latch').addEventListener('change', (e) => {
   latchMode = e.target.checked;
   sessionStorage.setItem(LATCH_KEY, latchMode ? '1' : '0');
   updateModeHint();
-  // Leaving lock mode: stop anything that was latched running.
   if (!latchMode) {
-    Object.keys(active).forEach(ch => setButtonState(Number(ch), null));
-    post('/api/stop', {all: true});
+    Object.keys(active).forEach((ch) => setButtonState(Number(ch), null));
+    post('/api/stop', { all: true });
+  }
+});
+document.getElementById('theme').addEventListener('change', (e) => applyTheme(e.target.value));
+claimBtn.addEventListener('click', () => toggleClaim());
+document.getElementById('presetSave').addEventListener('click', async () => {
+  const name = (document.getElementById('presetName').value || 'custom').trim().slice(0, 40);
+  await post('/api/presets/' + encodeURIComponent(name) + '/save', { label: name });
+});
+document.getElementById('sequenceStop').addEventListener('click', () => post('/api/sequences/stop', {}));
+document.getElementById('maxOffset').addEventListener('change', (e) => {
+  post('/api/config', { max_offset_us: parseInt(e.target.value, 10) });
+});
+document.getElementById('selfTest').addEventListener('click', async () => {
+  if (!confirm('Run a short twitch on every joint?')) return;
+  setStatus('Running self-test…');
+  try {
+    const data = await api('/api/selftest', { method: 'POST', body: {} });
+    setStatus(data.ok ? 'Self-test finished.' : (data.error || 'Self-test failed'));
+  } catch (err) {
+    setStatus(err.message || 'Self-test failed');
   }
 });
 
-if (token) {
-  unlock(token);
-} else {
-  showGate('');
+applyTheme(localStorage.getItem(THEME_KEY) || 'system');
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
+
+if (token) unlock(token);
+else showGate('');
