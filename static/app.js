@@ -82,12 +82,38 @@ function post(url, body) {
   return api(url, { method: 'POST', body: body || {} }).catch((err) => {
     if (err.message === 'unauthorized') return;
     if (err.status === 409 && /claim/i.test(err.message || '')) {
-      setStatus('Claim controls first (or wait for the other operator).');
+      setStatus('Controls not claimed — tap “Claim controls”, then try again.');
       renderClaim(err.data && err.data.claim);
       return;
     }
     setStatus(err.message || 'Request failed');
   });
+}
+
+async function ensureClaim() {
+  if (claimId && iOwnClaim()) return true;
+  if (claimId) {
+    try {
+      await api('/api/claim/heartbeat', { method: 'POST', body: {} });
+      return true;
+    } catch (_) {
+      claimId = '';
+      sessionStorage.removeItem(CLAIM_KEY);
+    }
+  }
+  const name = localStorage.getItem(NAME_KEY) || 'Operator';
+  try {
+    const data = await api('/api/claim', { method: 'POST', body: { name } });
+    claimId = data.claim_id;
+    sessionStorage.setItem(CLAIM_KEY, claimId);
+    applyState(data);
+    setStatus('');
+    return true;
+  } catch (err) {
+    setStatus(err.message || 'Could not claim controls — another tab may have them.');
+    if (err.data) renderClaim(err.data.claim);
+    return false;
+  }
 }
 
 function setButtonState(ch, dir) {
@@ -138,23 +164,29 @@ function renderHardware(hw) {
 
 function renderClaim(claimInfo) {
   const c = claimInfo || (state && state.claim) || { active: false };
-  if (!c.active) {
+  if (!c.active || !claimId) {
+    if (c.active && !claimId) {
+      claimBanner.className = 'banner danger show';
+      claimBanner.innerHTML = '<div><strong>Controls claimed elsewhere</strong>Operator “'
+        + (c.owner || 'other') + '” has the arm (' + (c.expires_in || '?') + 's). '
+        + 'Wait or ask them to release.</div>';
+      claimBtn.textContent = 'Controls busy';
+      return;
+    }
     claimBanner.className = 'banner warn show';
-    claimBanner.innerHTML = '<div><strong>Controls unclaimed</strong>Claim before driving so a second browser cannot fight you.</div>';
+    claimBanner.innerHTML = '<div><strong>Claim required to move</strong>'
+      + 'Drive and calibrate stay locked until this tab claims control '
+      + '(prevents two phones fighting).</div>'
+      + '<button type="button" id="claimBannerBtn">Claim controls</button>';
     claimBtn.textContent = 'Claim controls';
+    const b = document.getElementById('claimBannerBtn');
+    if (b) b.onclick = () => ensureClaim();
     return;
   }
-  if (claimId) {
-    claimBanner.className = 'banner ok show';
-    claimBanner.innerHTML = '<div><strong>You have control</strong>Held by '
-      + (c.owner || 'you') + ' · refreshes while this tab stays open.</div>';
-    claimBtn.textContent = 'Release controls';
-  } else {
-    claimBanner.className = 'banner danger show';
-    claimBanner.innerHTML = '<div><strong>Controls claimed</strong>Operator “'
-      + (c.owner || 'other') + '” has the arm (' + c.expires_in + 's).</div>';
-    claimBtn.textContent = 'Controls busy';
-  }
+  claimBanner.className = 'banner ok show';
+  claimBanner.innerHTML = '<div><strong>You have control</strong>Held by '
+    + (c.owner || 'you') + ' · refreshes while this tab stays open.</div>';
+  claimBtn.textContent = 'Release controls';
 }
 
 function renderStatusStrip() {
@@ -230,9 +262,10 @@ function renderTools() {
 function bindHold(btn, ch, dir) {
   let timer = null, holding = false;
 
-  const startHold = (e) => {
+  const startHold = async (e) => {
     e.preventDefault();
     if (holding) return;
+    if (!(await ensureClaim())) return;
     holding = true;
     try { btn.setPointerCapture(e.pointerId); } catch (_) {}
     setButtonState(ch, dir);
@@ -248,8 +281,9 @@ function bindHold(btn, ch, dir) {
     post('/api/stop', { ch });
   };
 
-  const tapLatch = (e) => {
+  const tapLatch = async (e) => {
     e.preventDefault();
+    if (!(await ensureClaim())) return;
     if (active[ch] === dir) {
       setButtonState(ch, null);
       post('/api/stop', { ch });
@@ -516,15 +550,8 @@ async function unlock(nextToken) {
     buildJoints();
     building = false;
     showApp();
-    if (claimId) {
-      try {
-        await api('/api/claim/heartbeat', { method: 'POST', body: {} });
-      } catch (_) {
-        claimId = '';
-        sessionStorage.removeItem(CLAIM_KEY);
-        renderClaim(state.claim);
-      }
-    }
+    // Auto-claim so Back/Forth work without an extra click.
+    await ensureClaim();
   } catch (err) {
     if (err.message !== 'unauthorized') showGate('Could not reach the server.');
   }
@@ -535,19 +562,11 @@ async function toggleClaim() {
     await post('/api/claim/release', {});
     claimId = '';
     sessionStorage.removeItem(CLAIM_KEY);
-    renderClaim(state && state.claim);
+    if (state && state.claim) state.claim = { active: false, owner: null, expires_in: 0 };
+    renderClaim({ active: false });
     return;
   }
-  const name = localStorage.getItem(NAME_KEY) || 'Operator';
-  try {
-    const data = await api('/api/claim', { method: 'POST', body: { name } });
-    claimId = data.claim_id;
-    sessionStorage.setItem(CLAIM_KEY, claimId);
-    applyState(data);
-  } catch (err) {
-    setStatus(err.message || 'Could not claim controls');
-    if (err.data) renderClaim(err.data.claim);
-  }
+  await ensureClaim();
 }
 
 document.getElementById('unlock').addEventListener('click', () => {
