@@ -9,7 +9,6 @@ See README.md for wiring, token auth, presets, sequences, and limit switches.
 """
 import os
 
-import claim
 import feedback
 import hardware as hw
 import sequences
@@ -53,7 +52,6 @@ def main():
     finally:
         sequences.stop()
         feedback.shutdown()
-        claim.force_release()
         hw.shutdown()
 
 

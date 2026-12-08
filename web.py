@@ -3,7 +3,6 @@ import secrets
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
-import claim
 import feedback
 import hardware as hw
 import sequences
@@ -31,15 +30,6 @@ def require_token():
     return None
 
 
-def claim_id_header():
-    return request.headers.get("X-Claim-Id") or ""
-
-
-def require_claim():
-    if not claim.owns(claim_id_header()):
-        return jsonify(error="claim required", claim=claim.payload()), 409
-    return None
-
 
 def parse_json():
     data = request.get_json(silent=True)
@@ -52,7 +42,6 @@ def public_state():
     motion = hw.motion_snapshot()
     return {
         "hardware": hw.hardware_payload(),
-        "claim": claim.payload(),
         "sequence": sequences.status_payload(),
         "feedback": feedback.status_payload(),
         **motion,
@@ -121,37 +110,8 @@ def api_hardware_retry():
         return jsonify(ok=ok, **public_state())
 
 
-@app.post("/api/claim")
-def api_claim():
-    try:
-        data = parse_json()
-    except ValueError:
-        data = {}
-    claim_id, payload = claim.acquire(data.get("name", "Operator"))
-    if not claim_id:
-        return jsonify(error="controls claimed by someone else", claim=payload), 409
-    return jsonify(ok=True, claim_id=claim_id, claim=payload)
-
-
-@app.post("/api/claim/heartbeat")
-def api_claim_heartbeat():
-    ok, payload = claim.refresh(claim_id_header())
-    if not ok:
-        return jsonify(error="claim lost", claim=payload), 409
-    return jsonify(ok=True, claim=payload)
-
-
-@app.post("/api/claim/release")
-def api_claim_release():
-    ok, payload = claim.release(claim_id_header())
-    return jsonify(ok=ok, claim=payload)
-
-
 @app.post("/api/config")
 def api_set_config():
-    denied = require_claim()
-    if denied:
-        return denied
     try:
         data = parse_json()
         with hw.lock:
@@ -222,9 +182,6 @@ def api_set_config():
 
 @app.post("/api/run")
 def api_run():
-    denied = require_claim()
-    if denied:
-        return denied
     try:
         data = parse_json()
         ch, direction = int(data["ch"]), data["dir"]
@@ -236,7 +193,6 @@ def api_run():
                 hw.release(ch)
                 return jsonify(error="limit switch active", **public_state()), 409
             hw.run_channel(ch, direction, use_latch)
-            claim.refresh(claim_id_header())
         return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
@@ -244,7 +200,6 @@ def api_run():
 
 @app.post("/api/stop")
 def api_stop():
-    # E-stop / stop always allowed with API token (no claim required).
     try:
         data = parse_json()
         with hw.lock:
@@ -264,9 +219,6 @@ def api_stop():
 
 @app.post("/api/presets/<name>/save")
 def api_preset_save(name):
-    denied = require_claim()
-    if denied:
-        return denied
     name = str(name)[:40]
     try:
         data = parse_json()
@@ -284,9 +236,6 @@ def api_preset_save(name):
 
 @app.post("/api/presets/<name>/apply")
 def api_preset_apply(name):
-    denied = require_claim()
-    if denied:
-        return denied
     with hw.lock:
         preset = (hw.cfg.get("presets") or {}).get(name)
         if not preset:
@@ -308,9 +257,6 @@ def api_preset_apply(name):
 
 @app.post("/api/sequences/<name>/run")
 def api_sequence_run(name):
-    denied = require_claim()
-    if denied:
-        return denied
     try:
         status = sequences.start(hw, name)
         return jsonify(ok=True, sequence=status, **public_state())
@@ -328,9 +274,6 @@ def api_sequence_stop():
 
 @app.post("/api/selftest")
 def api_selftest():
-    denied = require_claim()
-    if denied:
-        return denied
     sequences.stop()
     ok, error, results = hw.self_test()
     return jsonify(ok=ok, error=error, results=results, **public_state()), (200 if ok else 409)

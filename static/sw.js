@@ -1,4 +1,4 @@
-const CACHE = 'arm-control-v2';
+const CACHE = 'arm-control-v3';
 const ASSETS = [
   '/',
   '/static/app.css',

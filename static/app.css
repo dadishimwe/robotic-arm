@@ -226,10 +226,14 @@ button {
   background: color-mix(in srgb, var(--panel) 80%, var(--ink) 8%);
   color: var(--ink);
   cursor: pointer;
-  touch-action: none;
+  touch-action: auto;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+/* Only hold-to-move joint buttons suppress browser gestures */
+.btns button {
+  touch-action: none;
 }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }

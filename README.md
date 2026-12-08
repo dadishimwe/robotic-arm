@@ -51,7 +51,7 @@ Then calibrate Stop under each joint until the shaft doesn’t creep; only then 
 
 - **Hold** a direction to move; release to stop (heartbeat auto-stops after 0.6s if the phone locks).
 - **Lock motion**: tap once to run, tap again to stop (latched; no heartbeat timeout).
-- **Claim controls**: only the claiming tab can drive / edit; **E-STOP** always works with the API token.
+- **E-STOP** cuts PWM on all channels (works with the API token alone).
 - **Presets** (`home`, `reach`, `fold`, or save your own): store/apply pulse calibrations.
 - **Sequences**: run the built-in `demo` wave or add JSON sequences in `servo_config.json`.
 - **Reverse** per joint, **rename** joints, **max speed offset** (soft cap from Stop).
