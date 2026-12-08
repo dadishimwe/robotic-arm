@@ -31,8 +31,8 @@ def main():
 
     ok = hw.init_hardware()
     with hw.lock:
-        for ch in CHANNELS:
-            hw.release(ch)
+        # Cut PWM immediately — do not apply an uncalibrated Stop pulse on boot.
+        hw.silence_all()
     hw.start_watchdog()
     feedback.start(on_limit)
 

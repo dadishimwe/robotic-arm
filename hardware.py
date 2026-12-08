@@ -138,19 +138,29 @@ def drive_direction(ch, direction):
     drive_pulse(ch, pulse_key)
 
 
-def release(ch):
-    """Stop the servo. Call with the lock held."""
+def release(ch, force_cut=False):
+    """Stop the servo. Call with the lock held.
+
+    force_cut: always drop PWM (used for startup / E-STOP). A wrong Stop pulse
+    otherwise keeps continuous-rotation servos spinning.
+    """
     running[ch] = None
     latched[ch] = False
-    if cfg["cut_signal"]:
+    if force_cut or cfg["cut_signal"]:
         cut_channel(ch)
     else:
         drive_pulse(ch, "stop")
 
 
-def stop_all():
+def stop_all(force_cut=False):
     for ch in CHANNELS:
-        release(ch)
+        release(ch, force_cut=force_cut)
+
+
+def silence_all():
+    """Cut PWM on every channel — safest idle after boot."""
+    for ch in CHANNELS:
+        release(ch, force_cut=True)
 
 
 def run_channel(ch, direction, use_latch):
@@ -196,7 +206,7 @@ def motion_snapshot():
 
 def shutdown():
     with lock:
-        stop_all()
+        silence_all()
         if pca is not None:
             try:
                 pca.deinit()

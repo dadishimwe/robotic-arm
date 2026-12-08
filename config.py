@@ -25,7 +25,9 @@ PCA_ADDRESS = 0x40
 
 
 def _default_channels():
-    return {str(ch): {"back": 1500, "stop": 1600, "forth": 1800} for ch in CHANNELS}
+    # ~1500 µs is typical CR-servo neutral. A wrong "stop" (e.g. 1600) makes
+    # the motor spin even when the UI thinks it is stopped.
+    return {str(ch): {"back": 1400, "stop": 1500, "forth": 1600} for ch in CHANNELS}
 
 
 def _default_presets(channels):
@@ -56,7 +58,8 @@ def _default_sequences():
 def default_config():
     channels = _default_channels()
     return {
-        "cut_signal": False,
+        # Safer default: no PWM when idle. Turn off after Stop is calibrated.
+        "cut_signal": True,
         "max_offset_us": DEFAULT_MAX_OFFSET_US,
         "labels": {str(ch): JOINTS[ch] for ch in CHANNELS},
         "reversed": {str(ch): False for ch in CHANNELS},

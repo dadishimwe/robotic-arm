@@ -250,7 +250,8 @@ def api_stop():
         with hw.lock:
             if data.get("all") or data.get("estop"):
                 sequences.stop()
-                hw.stop_all()
+                # E-STOP always cuts PWM so a bad Stop pulse cannot keep spinning.
+                hw.stop_all(force_cut=True)
             else:
                 ch = int(data["ch"])
                 if ch not in CHANNELS:

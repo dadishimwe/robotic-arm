@@ -17,6 +17,23 @@ Open `http://<pi-ip>:5000` (find the IP with `hostname -I`). Enter the token pri
 
 If the PCA9685 is unplugged, the UI still starts in **demo mode** and shows a hardware warning.
 
+### Servo spins on startup / won’t stop?
+
+Continuous-rotation servos treat the **Stop pulse** as “zero speed.” If that value is wrong (older configs used `1600`), the motor spins even when the UI is idle — and E-STOP used to re-apply that same pulse.
+
+- Boot and **E-STOP** now **cut PWM** (`duty_cycle = 0`).
+- Default Stop is **1500 µs**; **Cut signal when stopped** defaults on.
+- On the Pi, update or remove a stale config, then restart:
+
+```bash
+# either delete and let defaults recreate:
+rm ~/robotic-arm/servo_config.json
+# or edit channel 0 "stop" toward 1500 (try 1480–1520 until it doesn’t creep)
+python3 servo.py
+```
+
+Then calibrate Stop under each joint until the shaft doesn’t creep; only then turn off “Cut signal” if you prefer a neutral pulse when idle.
+
 ## Layout
 
 | File | Role |
