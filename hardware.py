@@ -171,7 +171,7 @@ def run_channel(ch, direction, use_latch):
 
 
 def self_test(dwell_s=0.25):
-    """Brief twitch each joint. Caller must hold claim; runs outside lock between moves."""
+    """Brief twitch each joint. Runs outside the lock between moves."""
     results = []
     if pca is None:
         return False, "No PCA9685 connected", results

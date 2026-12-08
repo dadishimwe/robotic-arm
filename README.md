@@ -41,7 +41,6 @@ Then calibrate Stop under each joint until the shaft doesn’t creep; only then 
 | `servo.py` | Entry point — run this |
 | `config.py` | Joints, presets, sequences, limits, save/load |
 | `hardware.py` | PCA9685 drive, soft speed limit, self-test |
-| `claim.py` | Single-operator claim lock |
 | `sequences.py` | Timed motion sequences |
 | `feedback.py` | Optional GPIO limit switches (+ encoder placeholder) |
 | `web.py` | HTTP API + page route |
@@ -55,7 +54,7 @@ Then calibrate Stop under each joint until the shaft doesn’t creep; only then 
 - **Presets** (`home`, `reach`, `fold`, or save your own): store/apply pulse calibrations.
 - **Sequences**: run the built-in `demo` wave or add JSON sequences in `servo_config.json`.
 - **Reverse** per joint, **rename** joints, **max speed offset** (soft cap from Stop).
-- **Self-test**: brief twitch on each channel (requires claim + connected board).
+- **Self-test**: brief twitch on each channel (needs connected board).
 - **Theme**: system / light / dark. Installable as a PWA from the browser.
 
 ## Wiring check
