@@ -9,10 +9,11 @@ from datetime import datetime, timezone
 
 from config import SNAPS_DIR, ensure_snaps_dir
 
-# LQ default for aiming latency; HQ optional.
+# LQ = snappy aim; HQ / UHD = sharper optic (more CPU / latency).
 _QUALITIES = {
-    "lq": {"size": (480, 360), "fps": 15, "jpeg": 65},
-    "hq": {"size": (640, 480), "fps": 12, "jpeg": 80},
+    "lq": {"size": (640, 480), "fps": 15, "jpeg": 70},
+    "hq": {"size": (1280, 720), "fps": 10, "jpeg": 78},
+    "uhd": {"size": (1920, 1080), "fps": 6, "jpeg": 75},
 }
 
 _lock = threading.Lock()

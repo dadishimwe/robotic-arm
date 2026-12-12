@@ -267,7 +267,7 @@ def merge_saved(saved):
         slew = str(ui.get("slew") or loaded["ui"].get("slew") or "norm").lower()
         loaded["ui"]["slew"] = slew if slew in SLEW_SCALES else "norm"
         cq = str(ui.get("cam_quality") or loaded["ui"].get("cam_quality") or "lq").lower()
-        loaded["ui"]["cam_quality"] = cq if cq in ("lq", "hq") else "lq"
+        loaded["ui"]["cam_quality"] = cq if cq in ("lq", "hq", "uhd") else "lq"
         for key, lo, hi, default in (
             ("aim_base_ms", 40, 400, 160),
             ("aim_shoulder_deg", 1, 30, 12),

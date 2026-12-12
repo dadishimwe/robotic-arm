@@ -643,7 +643,8 @@ document.querySelectorAll('.slew-btn').forEach((btn) => {
 });
 document.getElementById('camQuality').addEventListener('click', () => {
   const cur = (state && state.config && state.config.ui && state.config.ui.cam_quality) || 'lq';
-  const next = cur === 'lq' ? 'hq' : 'lq';
+  const order = ['lq', 'hq', 'uhd'];
+  const next = order[(order.indexOf(cur) + 1) % order.length];
   post('/api/ui', { cam_quality: next });
 });
 

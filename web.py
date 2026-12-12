@@ -425,7 +425,7 @@ def api_ui():
                     ui["slew"] = slew
             if "cam_quality" in data:
                 cq = str(data["cam_quality"]).lower()
-                if cq in ("lq", "hq"):
+                if cq in ("lq", "hq", "uhd"):
                     ui["cam_quality"] = cq
                     camera.set_quality(cq)
             for key, lo, hi in (
