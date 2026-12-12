@@ -33,11 +33,27 @@ function setStatus(msg) { statusEl.textContent = msg || ''; }
 
 function isOperator() { return role === 'operator'; }
 
+const THEMES = {
+  anduril: { label: 'Lattice / Anduril', color: '#070b10' },
+  phosphor: { label: 'Phosphor CRT', color: '#020803' },
+  nocturne: { label: 'Nocturne Amber', color: '#0c0906' },
+  arctic: { label: 'Arctic Daylight', color: '#d8e4ec' },
+  ember: { label: 'Ember Foundry', color: '#0a0606' },
+  radar: { label: 'Radar Field', color: '#0c1008' },
+  slate: { label: 'Slate Bridge', color: '#0a0e14' },
+};
+
 function applyTheme(theme) {
   let value = theme || 'anduril';
-  if (value === 'system' || value === 'light' || value === 'dark') value = 'anduril';
+  if (value === 'system' || value === 'light' || value === 'dark' || !THEMES[value]) {
+    value = 'anduril';
+  }
   document.documentElement.dataset.theme = value;
   localStorage.setItem(THEME_KEY, value);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', THEMES[value].color);
+  document.documentElement.style.background = THEMES[value].color;
+  document.body.style.backgroundColor = THEMES[value].color;
   const sel = document.getElementById('theme');
   if (sel) sel.value = value;
 }
@@ -843,8 +859,6 @@ requestAnimationFrame(pollGamepad);
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'anduril');
 setTargeting(targetingOn, false);
-document.documentElement.style.background = '#070b10';
-document.body.style.backgroundColor = '#070b10';
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

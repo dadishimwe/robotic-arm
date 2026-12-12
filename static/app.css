@@ -1,4 +1,4 @@
-/* Lattice-inspired full-bleed dark HUD — forced product theme */
+/* Theme tokens — Lattice/Anduril default + alternate HUD skins */
 :root,
 html,
 html[data-theme="anduril"],
@@ -28,8 +28,191 @@ html[data-theme="dark"] {
   --shadow: 0 0 0 1px rgba(92, 225, 230, 0.08) inset, 0 16px 48px rgba(0, 0, 0, 0.45);
   --radius: 4px;
   --pad: 10px;
+  --glow-a: rgba(92, 225, 230, 0.07);
+  --glow-b: rgba(40, 80, 120, 0.18);
+  --scanline: 0;
   --font: "IBM Plex Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   font-family: var(--font);
+}
+
+/* Green CRT / terminal phosphor */
+html[data-theme="phosphor"] {
+  color-scheme: dark;
+  --bg: #020803;
+  --bg-elev: #061208;
+  --panel: #0a1a0e;
+  --panel-2: #0f2414;
+  --ink: #b6ffb0;
+  --muted: #5f9a58;
+  --line: #1c3d22;
+  --line-strong: #2f6a38;
+  --accent: #39ff14;
+  --accent-dim: #1faa0e;
+  --accent-ink: #031004;
+  --danger: #ff6b4a;
+  --danger-ink: #1a0804;
+  --warn-bg: #1a1c08;
+  --warn-ink: #d4ff6a;
+  --warn-line: #5a6a18;
+  --ok-bg: #061a0a;
+  --ok-ink: #7dff88;
+  --ok-line: #1c4a28;
+  --shadow: 0 0 0 1px rgba(57, 255, 20, 0.12) inset, 0 12px 40px #000c;
+  --radius: 2px;
+  --glow-a: rgba(57, 255, 20, 0.08);
+  --glow-b: rgba(20, 80, 30, 0.2);
+  --scanline: 0.06;
+  --font: "IBM Plex Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Amber night / low-light ops */
+html[data-theme="nocturne"] {
+  color-scheme: dark;
+  --bg: #0c0906;
+  --bg-elev: #15100a;
+  --panel: #1a140c;
+  --panel-2: #241b10;
+  --ink: #f3e2c4;
+  --muted: #a89068;
+  --line: #3d3020;
+  --line-strong: #6a5230;
+  --accent: #ffb020;
+  --accent-dim: #c07810;
+  --accent-ink: #1a1004;
+  --danger: #ff5a3c;
+  --danger-ink: #1a0604;
+  --warn-bg: #2a1c08;
+  --warn-ink: #ffd080;
+  --warn-line: #8a6020;
+  --ok-bg: #1a1608;
+  --ok-ink: #e8c070;
+  --ok-line: #5a4820;
+  --shadow: 0 0 0 1px rgba(255, 176, 32, 0.1) inset, 0 16px 48px #000a;
+  --radius: 6px;
+  --glow-a: rgba(255, 176, 32, 0.08);
+  --glow-b: rgba(120, 60, 10, 0.2);
+  --scanline: 0;
+  --font: "IBM Plex Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Daylight frost / high-contrast field tablet */
+html[data-theme="arctic"] {
+  color-scheme: light;
+  --bg: #d8e4ec;
+  --bg-elev: #eef4f8;
+  --panel: #f7fafc;
+  --panel-2: #e4eef4;
+  --ink: #102028;
+  --muted: #4a6470;
+  --line: #b8ccd6;
+  --line-strong: #7a96a4;
+  --accent: #0a6e8a;
+  --accent-dim: #085a72;
+  --accent-ink: #f4fafc;
+  --danger: #c02828;
+  --danger-ink: #fff8f8;
+  --warn-bg: #fff4e0;
+  --warn-ink: #8a5200;
+  --warn-line: #e0b860;
+  --ok-bg: #e0f2f0;
+  --ok-ink: #0a5a50;
+  --ok-line: #80c4b8;
+  --shadow: 0 1px 2px #10202814, 0 12px 32px #10202812;
+  --radius: 8px;
+  --glow-a: rgba(10, 110, 138, 0.08);
+  --glow-b: rgba(180, 210, 230, 0.5);
+  --scanline: 0;
+  --font: "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* Hot industrial / foundry */
+html[data-theme="ember"] {
+  color-scheme: dark;
+  --bg: #0a0606;
+  --bg-elev: #140a0a;
+  --panel: #1a0e0e;
+  --panel-2: #261414;
+  --ink: #f5e8e4;
+  --muted: #b08880;
+  --line: #4a2824;
+  --line-strong: #7a3c34;
+  --accent: #ff5a1f;
+  --accent-dim: #c04014;
+  --accent-ink: #1a0804;
+  --danger: #ff3040;
+  --danger-ink: #1a0406;
+  --warn-bg: #2a1408;
+  --warn-ink: #ffb060;
+  --warn-line: #8a4820;
+  --ok-bg: #1a1008;
+  --ok-ink: #ff9a60;
+  --ok-line: #6a3820;
+  --shadow: 0 0 0 1px rgba(255, 90, 31, 0.12) inset, 0 16px 48px #000c;
+  --radius: 3px;
+  --glow-a: rgba(255, 90, 31, 0.1);
+  --glow-b: rgba(120, 20, 10, 0.25);
+  --scanline: 0;
+  --font: "IBM Plex Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Olive field / radar green-khaki */
+html[data-theme="radar"] {
+  color-scheme: dark;
+  --bg: #0c1008;
+  --bg-elev: #141a10;
+  --panel: #1a2214;
+  --panel-2: #222c1a;
+  --ink: #dce8c8;
+  --muted: #8a9a70;
+  --line: #3a4a2c;
+  --line-strong: #5a6e40;
+  --accent: #a8d44a;
+  --accent-dim: #6a9428;
+  --accent-ink: #101804;
+  --danger: #e05040;
+  --danger-ink: #1a0806;
+  --warn-bg: #222008;
+  --warn-ink: #e0d060;
+  --warn-line: #6a6020;
+  --ok-bg: #142014;
+  --ok-ink: #b0e070;
+  --ok-line: #3a5a28;
+  --shadow: 0 0 0 1px rgba(168, 212, 74, 0.1) inset, 0 14px 40px #000a;
+  --radius: 2px;
+  --glow-a: rgba(168, 212, 74, 0.07);
+  --glow-b: rgba(60, 80, 30, 0.22);
+  --scanline: 0.04;
+  --font: "IBM Plex Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Steel command / cool blue-gray bridge */
+html[data-theme="slate"] {
+  color-scheme: dark;
+  --bg: #0a0e14;
+  --bg-elev: #121820;
+  --panel: #161e28;
+  --panel-2: #1e2834;
+  --ink: #e2e8f0;
+  --muted: #8898ac;
+  --line: #2c3a4c;
+  --line-strong: #4a5e74;
+  --accent: #6ea8ff;
+  --accent-dim: #3d74c4;
+  --accent-ink: #061018;
+  --danger: #ff6a7a;
+  --danger-ink: #1a0608;
+  --warn-bg: #1c1a10;
+  --warn-ink: #e8d080;
+  --warn-line: #6a5a28;
+  --ok-bg: #0e1a24;
+  --ok-ink: #8ec8ff;
+  --ok-line: #2a4a68;
+  --shadow: 0 0 0 1px rgba(110, 168, 255, 0.1) inset, 0 16px 48px #000a;
+  --radius: 5px;
+  --glow-a: rgba(110, 168, 255, 0.08);
+  --glow-b: rgba(40, 70, 120, 0.22);
+  --scanline: 0;
+  --font: "IBM Plex Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -45,11 +228,28 @@ html, body {
 
 body {
   background:
-    radial-gradient(1000px 520px at 15% -15%, rgba(92, 225, 230, 0.07), transparent 55%),
-    radial-gradient(800px 480px at 100% 0%, rgba(40, 80, 120, 0.18), transparent 50%),
+    radial-gradient(1000px 520px at 15% -15%, var(--glow-a), transparent 55%),
+    radial-gradient(800px 480px at 100% 0%, var(--glow-b), transparent 50%),
     var(--bg) !important;
   font-size: 13px;
   letter-spacing: 0.02em;
+  position: relative;
+}
+
+body::after {
+  content: "";
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  opacity: var(--scanline, 0);
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 0, 0, 0.35) 2px,
+    rgba(0, 0, 0, 0.35) 3px
+  );
 }
 
 .hud-shell,
