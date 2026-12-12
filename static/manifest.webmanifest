@@ -1,11 +1,12 @@
 {
   "name": "Arm Control",
   "short_name": "Arm",
-  "description": "PCA9685 robotic arm servo panel",
+  "description": "PCA9685 robotic arm targeting HUD",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f141a",
-  "theme_color": "#0f7a5a",
+  "orientation": "any",
+  "background_color": "#070b10",
+  "theme_color": "#070b10",
   "icons": [
     {
       "src": "/static/icon.svg",
