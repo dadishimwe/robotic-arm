@@ -545,13 +545,117 @@ button:disabled {
   color: inherit;
 }
 
-.hud-main {
+.hud-main,
+.play-stage {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(280px, 0.85fr);
+  grid-template-columns: minmax(200px, 0.75fr) minmax(0, 1.7fr) minmax(200px, 0.75fr);
   gap: 8px;
 }
+
+.play-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.hud-play-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* —— Settings drawer —— */
+.settings-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  pointer-events: none;
+  visibility: hidden;
+}
+body.settings-open .settings-drawer {
+  pointer-events: auto;
+  visibility: visible;
+}
+.settings-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: #000a;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  cursor: pointer;
+}
+body.settings-open .settings-backdrop { opacity: 1; }
+.settings-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 94vw);
+  background: var(--bg-elev);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 40px #000a;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(105%);
+  transition: transform 0.2s ease;
+  padding-top: env(safe-area-inset-top, 0);
+  padding-bottom: env(safe-area-inset-bottom, 0);
+  padding-right: env(safe-area-inset-right, 0);
+}
+body.settings-open .settings-panel { transform: translateX(0); }
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.settings-header h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+}
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 12px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.settings-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.settings-checks .check {
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.settings-cam-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.settings-cam-row .ghost { width: 100%; }
 
 @media (max-width: 960px) {
   html, body {
@@ -581,7 +685,8 @@ button:disabled {
   #gate.open {
     padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
   }
-  .hud-main {
+  .hud-main,
+  .play-stage {
     grid-template-columns: 1fr;
     gap: 10px;
   }
@@ -872,16 +977,11 @@ button:disabled {
 .hud-topbar.is-armed {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent);
 }
-.hud-topbar.is-viewer .arm-check,
-.hud-topbar.is-viewer .park-row,
-body.is-viewer #parkRow,
-body.is-viewer .dpad-panel,
-body.is-viewer #elbowPanel .angle-actions,
-body.is-viewer #angleUp,
-body.is-viewer #angleDown,
-body.is-viewer #elbowUp,
-body.is-viewer #elbowDown {
-  /* viewer still sees readouts; drive chrome muted via JS disabled */
+body.is-viewer .play-rail .angle-actions button,
+body.is-viewer .park-btn,
+body.is-viewer .slew-btn,
+body.is-viewer .dpad-btn {
+  opacity: 0.55;
 }
 
 .arm-check input:checked + span,
@@ -974,7 +1074,8 @@ body.is-viewer #elbowDown {
   cursor: crosshair;
 }
 
-@media (max-width: 960px) {
+/* Portrait phone: stack play stage, sticky dpad */
+@media (max-width: 960px) and (orientation: portrait) {
   .hud-topbar {
     flex-direction: column;
     align-items: stretch;
@@ -1000,40 +1101,33 @@ body.is-viewer #elbowDown {
     padding: 6px 10px;
     font-size: 0.7rem;
   }
-  .hud-top-actions {
+  .hud-play-actions {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr 1fr;
     gap: 8px;
-    justify-content: stretch;
   }
-  .hud-top-actions .check {
+  .hud-play-actions .arm-check {
     min-height: 44px;
     padding: 8px 10px;
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--panel-2);
-    justify-content: flex-start;
   }
-  .hud-top-actions .ghost,
-  .hud-top-actions .cam-res-field,
-  .hud-top-actions .stopall {
-    width: 100%;
-  }
-  .hud-top-actions .cam-res-field {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
-  }
-  .hud-top-actions .cam-res-field select {
-    width: 100%;
-    min-height: 44px;
-  }
-  .hud-top-actions .stopall {
+  .hud-play-actions #settingsOpen { width: 100%; }
+  .hud-play-actions .stopall {
     grid-column: 1 / -1;
     min-height: 52px;
     font-size: 1rem;
     font-weight: 700;
   }
+
+  .play-stage {
+    display: flex;
+    flex-direction: column;
+  }
+  .hud-optic { order: 1; min-height: 34vh; }
+  .play-right { order: 2; }
+  .play-left { order: 3; }
 
   .park-row {
     display: grid;
@@ -1051,57 +1145,190 @@ body.is-viewer #elbowDown {
   }
   .slew-btn { width: 100%; min-height: 44px; }
 
-  .hud-optic {
-    min-height: 38vh;
-  }
   .hud-viewport {
-    min-height: 36vh;
-    max-height: 50vh;
+    min-height: 32vh;
+    max-height: 46vh;
     touch-action: none;
   }
-
-  .hud-controls {
-    gap: 10px;
-    padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
-  }
   .hud-panel { padding: 14px; }
-  .angle-display { font-size: 2.2rem; }
+  .angle-display { font-size: 2rem; }
   .angle-actions button { min-height: 48px; }
 
   .dpad-panel {
     position: sticky;
     bottom: max(4px, env(safe-area-inset-bottom, 0px));
     z-index: 25;
-    margin-top: 4px;
     box-shadow: 0 -8px 28px #0008;
   }
   .dpad {
     max-width: min(340px, 100%);
-    grid-template-rows: repeat(3, 76px);
+    grid-template-rows: repeat(3, 72px);
     gap: 10px;
     margin: 10px auto 4px;
   }
   .dpad-btn {
-    font-size: 1.45rem;
-    min-height: 76px;
+    font-size: 1.4rem;
+    min-height: 72px;
     touch-action: none;
     user-select: none;
-  }
-
-  .more-panel summary {
-    min-height: 44px;
-    display: flex;
-    align-items: center;
   }
   .chip-row button { min-height: 44px; padding: 0 12px; }
 }
 
-@media (max-width: 420px) {
-  .hud-top-actions {
+/* Landscape game mode */
+@media (orientation: landscape) and (max-height: 560px) {
+  html, body {
+    overflow: hidden !important;
+    height: 100% !important;
+    height: 100dvh !important;
+    max-height: 100dvh;
+  }
+  .hud-shell, .shell, #app.open {
+    height: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    padding:
+      max(4px, env(safe-area-inset-top, 0px))
+      max(6px, env(safe-area-inset-right, 0px))
+      max(4px, env(safe-area-inset-bottom, 0px))
+      max(6px, env(safe-area-inset-left, 0px));
+  }
+  #app.open {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .hud-topbar {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    margin-bottom: 0;
+    flex-shrink: 0;
+  }
+  .hud-brand .sub { display: none; }
+  .hud-brand h1 { font-size: 0.72rem; letter-spacing: 0.12em; }
+  .hud-telemetry {
+    flex: 1;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+  }
+  .pill { padding: 3px 7px; font-size: 0.62rem; }
+  .hud-play-actions {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .hud-play-actions .arm-check {
+    min-height: 40px;
+    white-space: nowrap;
+  }
+  .hud-play-actions #settingsOpen {
+    min-height: 40px;
+    min-width: 5.5rem;
+  }
+  .hud-play-actions .stopall {
+    min-height: 44px;
+    min-width: 5.5rem;
+    font-weight: 700;
+  }
+  .banner.show {
+    padding: 4px 8px;
+    margin-bottom: 0;
+    font-size: 0.75rem;
+  }
+
+  .play-stage {
+    flex: 1;
+    min-height: 0;
+    display: grid !important;
+    grid-template-columns: minmax(140px, 0.85fr) minmax(0, 2.2fr) minmax(150px, 0.9fr);
+    gap: 6px;
+    overflow: hidden;
+  }
+  .play-rail {
+    overflow: hidden;
+    gap: 6px;
+  }
+  .play-left .play-base-panel { padding: 8px; }
+  .play-left .hud-readout { font-size: 1rem; }
+  .play-left .dpad-panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    position: static;
+    box-shadow: none;
+    margin: 0;
+    padding: 8px;
+  }
+  .play-left .dpad {
+    max-width: 100%;
+    width: 100%;
+    margin: 4px auto 0;
+    grid-template-rows: repeat(3, minmax(48px, 1fr));
+    gap: 6px;
+    flex: 1;
+  }
+  .play-left .dpad-btn {
+    min-height: 48px;
+    font-size: 1.2rem;
+  }
+
+  .hud-optic {
+    min-height: 0;
+    height: 100%;
+  }
+  .hud-optic-chrome {
+    padding: 4px 8px;
+    font-size: 0.62rem;
+  }
+  .hud-viewport {
+    min-height: 0;
+    max-height: none;
+    flex: 1;
+    touch-action: none;
+  }
+
+  .play-right {
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .play-right .park-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin: 0;
+  }
+  .play-right .park-btn { min-height: 40px; width: 100%; }
+  .play-right .slew-group {
+    grid-column: 1 / -1;
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+  }
+  .play-right .slew-btn { min-height: 36px; width: 100%; font-size: 0.7rem; }
+  .play-joint-panel { padding: 8px; }
+  .play-joint-panel .angle-display {
+    font-size: 1.5rem;
+    margin: 2px 0 6px;
+  }
+  .play-joint-panel .angle-actions button {
+    min-height: 42px;
+  }
+
+  .hud-status { display: none; }
+}
+
+@media (max-width: 420px) and (orientation: portrait) {
+  .hud-play-actions {
     grid-template-columns: 1fr;
   }
   .hud-viewport {
-    min-height: 32vh;
+    min-height: 30vh;
   }
 }
 

@@ -632,12 +632,36 @@ async function unlock(nextToken) {
   }
 }
 
+function openSettings() {
+  document.body.classList.add('settings-open');
+  const drawer = document.getElementById('settingsDrawer');
+  if (drawer) drawer.setAttribute('aria-hidden', 'false');
+}
+
+function closeSettings() {
+  document.body.classList.remove('settings-open');
+  const drawer = document.getElementById('settingsDrawer');
+  if (drawer) drawer.setAttribute('aria-hidden', 'true');
+}
+
+function toggleSettings() {
+  if (document.body.classList.contains('settings-open')) closeSettings();
+  else openSettings();
+}
+
 document.getElementById('unlock').addEventListener('click', () => {
   unlock(document.getElementById('token').value);
 });
 document.getElementById('token').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') unlock(document.getElementById('token').value);
 });
+
+const settingsOpenBtn = document.getElementById('settingsOpen');
+const settingsCloseBtn = document.getElementById('settingsClose');
+const settingsBackdrop = document.getElementById('settingsBackdrop');
+if (settingsOpenBtn) settingsOpenBtn.addEventListener('click', openSettings);
+if (settingsCloseBtn) settingsCloseBtn.addEventListener('click', closeSettings);
+if (settingsBackdrop) settingsBackdrop.addEventListener('click', closeSettings);
 
 document.getElementById('stopall').addEventListener('click', () => {
   stopBaseHold();
@@ -863,6 +887,10 @@ window.addEventListener('keydown', (e) => {
     stopBaseHold();
   } else if (e.code === 'Escape') {
     e.preventDefault();
+    if (document.body.classList.contains('settings-open')) {
+      closeSettings();
+      return;
+    }
     stopBaseHold();
     post('/api/stop', { all: true, estop: true });
   }

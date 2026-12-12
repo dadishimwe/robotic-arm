@@ -30,7 +30,7 @@
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icon.svg">
-<link rel="stylesheet" href="/static/app.css?v=18">
+<link rel="stylesheet" href="/static/app.css?v=19">
 </head>
 <body>
 <div class="shell hud-shell">
@@ -58,38 +58,33 @@
         </div>
       </div>
       <div id="statusStrip" class="hud-telemetry" aria-live="polite"></div>
-      <div class="hud-top-actions">
+      <div class="hud-top-actions hud-play-actions">
         <label class="check arm-check"><input type="checkbox" id="armedToggle"> ARMED</label>
-        <label class="check" title="Latch base spin without holding (not the same as ARMED)"><input type="checkbox" id="latch"> LOCK base</label>
-        <label class="check"><input type="checkbox" id="cut"> CUT PWM</label>
-        <label class="check"><input type="checkbox" id="targetingToggle" checked> TARGETING</label>
-        <button class="ghost" id="cameraStart" type="button">CAM ON</button>
-        <button class="ghost" id="cameraStop" type="button" disabled>CAM OFF</button>
-        <button class="ghost" id="cameraSnap" type="button" disabled>SNAP</button>
-        <label class="field cam-res-field">RES
-          <select id="camRes" title="Optic resolution">
-            <option value="lq">LQ 640×480</option>
-            <option value="hq">HQ 1280×720</option>
-            <option value="uhd">UHD 1920×1080</option>
-          </select>
-        </label>
+        <button class="ghost" id="settingsOpen" type="button" aria-haspopup="dialog" aria-controls="settingsDrawer">SETTINGS</button>
         <button class="stopall" id="stopall" type="button">E-STOP</button>
       </div>
     </header>
 
     <div id="hwBanner" class="banner" role="status"></div>
 
-    <div class="park-row" id="parkRow">
-      <button type="button" class="ghost park-btn" id="homeBtn" data-preset="home">HOME</button>
-      <button type="button" class="ghost park-btn" id="parkBtn" data-preset="fold">PARK</button>
-      <div class="slew-group" role="group" aria-label="Base slew">
-        <button type="button" class="ghost slew-btn" data-slew="soft">SOFT</button>
-        <button type="button" class="ghost slew-btn" data-slew="norm">NORM</button>
-        <button type="button" class="ghost slew-btn" data-slew="hard">HARD</button>
-      </div>
-    </div>
+    <main class="play-stage hud-main" id="playStage">
+      <aside class="play-rail play-left" aria-label="Drive pad">
+        <div class="hud-panel play-base-panel">
+          <div class="hud-frame-label">BASE</div>
+          <p class="hud-readout" id="baseReadout">IDLE</p>
+        </div>
+        <div class="hud-panel dpad-panel">
+          <div class="hud-frame-label">VECTOR PAD</div>
+          <div class="dpad" id="dpad">
+            <button type="button" class="dpad-btn dpad-up" id="dpadUp" data-axis="shoulder" data-delta="10" aria-label="Shoulder up">▲</button>
+            <button type="button" class="dpad-btn dpad-left" id="dpadLeft" data-ch="0" data-dir="back" aria-label="Base left">◀</button>
+            <button type="button" class="dpad-btn dpad-center" id="dpadStop" aria-label="Stop base">■</button>
+            <button type="button" class="dpad-btn dpad-right" id="dpadRight" data-ch="0" data-dir="forth" aria-label="Base right">▶</button>
+            <button type="button" class="dpad-btn dpad-down" id="dpadDown" data-axis="shoulder" data-delta="-10" aria-label="Shoulder down">▼</button>
+          </div>
+        </div>
+      </aside>
 
-    <main class="hud-main">
       <section class="hud-optic" id="cameraPanel" aria-label="Optic">
         <div class="hud-optic-chrome">
           <span id="opticLabel">OPTIC</span>
@@ -116,87 +111,32 @@
         </div>
       </section>
 
-      <aside class="hud-controls">
-        <div class="hud-panel">
-          <div class="hud-frame-label">BASE // CH0 MG996R CR</div>
-          <p class="hud-readout" id="baseReadout">IDLE</p>
-          <p class="note">Hold ◀ ▶ · LOCK latches spin · Soft/Norm/Hard slew</p>
+      <aside class="play-rail play-right" aria-label="Quick actions">
+        <div class="park-row" id="parkRow">
+          <button type="button" class="ghost park-btn" id="homeBtn" data-preset="home">HOME</button>
+          <button type="button" class="ghost park-btn" id="parkBtn" data-preset="fold">PARK</button>
+          <div class="slew-group" role="group" aria-label="Base slew">
+            <button type="button" class="ghost slew-btn" data-slew="soft">SOFT</button>
+            <button type="button" class="ghost slew-btn" data-slew="norm">NORM</button>
+            <button type="button" class="ghost slew-btn" data-slew="hard">HARD</button>
+          </div>
         </div>
-
-        <div class="hud-panel">
-          <div class="hud-frame-label">SHOULDER // CH1 MG90S</div>
+        <div class="hud-panel play-joint-panel">
+          <div class="hud-frame-label">SHOULDER</div>
           <div class="angle-display" id="angleDisplay">90°</div>
-          <input id="angleSlider" class="angle-slider" type="range" min="0" max="180" step="10" value="90">
           <div class="angle-actions">
             <button type="button" class="ghost" id="angleDown" data-delta="-10">−10°</button>
             <button type="button" class="ghost" id="angleUp" data-delta="10">+10°</button>
           </div>
-          <details class="cal-details">
-            <summary>Calibrate µs + soft limits</summary>
-            <div class="cal-grid">
-              <label>MIN µs <input id="posMinUs" type="number" min="500" max="2500" step="10"></label>
-              <label>MAX µs <input id="posMaxUs" type="number" min="500" max="2500" step="10"></label>
-              <label>SOFT MIN ° <input id="softMin" type="number" min="0" max="180" step="1"></label>
-              <label>SOFT MAX ° <input id="softMax" type="number" min="0" max="180" step="1"></label>
-            </div>
-            <button type="button" class="ghost" id="posCalSave">Save limits</button>
-          </details>
         </div>
-
-        <div class="hud-panel" id="elbowPanel">
-          <div class="hud-frame-label">ELBOW // CH2 POSITIONAL</div>
+        <div class="hud-panel play-joint-panel" id="elbowPanel">
+          <div class="hud-frame-label">ELBOW</div>
           <div class="angle-display" id="elbowDisplay">90°</div>
-          <input id="elbowSlider" class="angle-slider" type="range" min="0" max="180" step="10" value="90">
           <div class="angle-actions">
             <button type="button" class="ghost" id="elbowDown" data-delta="-10">−10°</button>
             <button type="button" class="ghost" id="elbowUp" data-delta="10">+10°</button>
           </div>
         </div>
-
-        <div class="hud-panel dpad-panel">
-          <div class="hud-frame-label">VECTOR PAD</div>
-          <div class="dpad" id="dpad">
-            <button type="button" class="dpad-btn dpad-up" id="dpadUp" data-axis="shoulder" data-delta="10" aria-label="Shoulder up">▲</button>
-            <button type="button" class="dpad-btn dpad-left" id="dpadLeft" data-ch="0" data-dir="back" aria-label="Base left">◀</button>
-            <button type="button" class="dpad-btn dpad-center" id="dpadStop" aria-label="Stop base">■</button>
-            <button type="button" class="dpad-btn dpad-right" id="dpadRight" data-ch="0" data-dir="forth" aria-label="Base right">▶</button>
-            <button type="button" class="dpad-btn dpad-down" id="dpadDown" data-axis="shoulder" data-delta="-10" aria-label="Shoulder down">▼</button>
-          </div>
-        </div>
-
-        <details class="hud-panel more-panel">
-          <summary>MORE // PRESETS / GALLERY</summary>
-          <div id="presetList" class="chip-row"></div>
-          <div class="inline-actions">
-            <input id="presetName" type="text" placeholder="preset id" maxlength="40">
-            <button class="ghost" id="presetSave" type="button">Save</button>
-          </div>
-          <div id="sequenceList" class="chip-row"></div>
-          <button class="ghost" id="sequenceStop" type="button">Stop sequence</button>
-          <label class="field">Max CR offset (µs)
-            <input id="maxOffset" type="number" min="20" max="1000" step="10">
-          </label>
-          <label class="field">Idle auto-disarm (min)
-            <input id="idleDisarmMin" type="number" min="1" max="240" step="1" value="10">
-          </label>
-          <button class="ghost" id="selfTest" type="button">Self-test</button>
-          <p class="note" id="encoderNote"></p>
-          <div class="hud-frame-label" style="margin-top:10px">GALLERY</div>
-          <div id="galleryStrip" class="gallery-strip"></div>
-          <div class="hud-frame-label" style="margin-top:10px">SESSION</div>
-          <ul id="eventList" class="event-list"></ul>
-          <label class="field theme-field">HUD skin
-            <select id="theme">
-              <option value="anduril">Lattice / Anduril</option>
-              <option value="phosphor">Phosphor CRT</option>
-              <option value="nocturne">Nocturne Amber</option>
-              <option value="arctic">Arctic Daylight</option>
-              <option value="ember">Ember Foundry</option>
-              <option value="radar">Radar Field</option>
-              <option value="slate">Slate Bridge</option>
-            </select>
-          </label>
-        </details>
       </aside>
     </main>
 
@@ -205,6 +145,97 @@
   <div id="status" class="hud-status"></div>
 </div>
 
-<script src="/static/app.js?v=18"></script>
+<!-- Settings overlay (shared portrait + landscape) -->
+<div id="settingsDrawer" class="settings-drawer" aria-hidden="true" role="dialog" aria-labelledby="settingsTitle">
+  <button type="button" class="settings-backdrop" id="settingsBackdrop" aria-label="Close settings"></button>
+  <div class="settings-panel">
+    <header class="settings-header">
+      <h2 id="settingsTitle">SETTINGS</h2>
+      <button type="button" class="ghost" id="settingsClose">CLOSE</button>
+    </header>
+    <div class="settings-body">
+      <div class="hud-panel">
+        <div class="hud-frame-label">SAFETY / MODE</div>
+        <div class="settings-checks">
+          <label class="check" title="Latch base spin without holding (not the same as ARMED)"><input type="checkbox" id="latch"> LOCK base</label>
+          <label class="check"><input type="checkbox" id="cut"> CUT PWM</label>
+          <label class="check"><input type="checkbox" id="targetingToggle" checked> TARGETING</label>
+        </div>
+      </div>
+
+      <div class="hud-panel">
+        <div class="hud-frame-label">OPTIC</div>
+        <div class="settings-cam-row">
+          <button class="ghost" id="cameraStart" type="button">CAM ON</button>
+          <button class="ghost" id="cameraStop" type="button" disabled>CAM OFF</button>
+          <button class="ghost" id="cameraSnap" type="button" disabled>SNAP</button>
+        </div>
+        <label class="field cam-res-field">RES
+          <select id="camRes" title="Optic resolution">
+            <option value="lq">LQ 640×480</option>
+            <option value="hq">HQ 1280×720</option>
+            <option value="uhd">UHD 1920×1080</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="hud-panel">
+        <div class="hud-frame-label">SHOULDER // SLIDER + CAL</div>
+        <input id="angleSlider" class="angle-slider" type="range" min="0" max="180" step="10" value="90">
+        <details class="cal-details" open>
+          <summary>Calibrate µs + soft limits</summary>
+          <div class="cal-grid">
+            <label>MIN µs <input id="posMinUs" type="number" min="500" max="2500" step="10"></label>
+            <label>MAX µs <input id="posMaxUs" type="number" min="500" max="2500" step="10"></label>
+            <label>SOFT MIN ° <input id="softMin" type="number" min="0" max="180" step="1"></label>
+            <label>SOFT MAX ° <input id="softMax" type="number" min="0" max="180" step="1"></label>
+          </div>
+          <button type="button" class="ghost" id="posCalSave">Save limits</button>
+        </details>
+      </div>
+
+      <div class="hud-panel">
+        <div class="hud-frame-label">ELBOW // SLIDER</div>
+        <input id="elbowSlider" class="angle-slider" type="range" min="0" max="180" step="10" value="90">
+      </div>
+
+      <div class="hud-panel more-panel settings-more">
+        <div class="hud-frame-label">PRESETS / GALLERY / SYSTEM</div>
+        <div id="presetList" class="chip-row"></div>
+        <div class="inline-actions">
+          <input id="presetName" type="text" placeholder="preset id" maxlength="40">
+          <button class="ghost" id="presetSave" type="button">Save</button>
+        </div>
+        <div id="sequenceList" class="chip-row"></div>
+        <button class="ghost" id="sequenceStop" type="button">Stop sequence</button>
+        <label class="field">Max CR offset (µs)
+          <input id="maxOffset" type="number" min="20" max="1000" step="10">
+        </label>
+        <label class="field">Idle auto-disarm (min)
+          <input id="idleDisarmMin" type="number" min="1" max="240" step="1" value="10">
+        </label>
+        <button class="ghost" id="selfTest" type="button">Self-test</button>
+        <p class="note" id="encoderNote"></p>
+        <div class="hud-frame-label" style="margin-top:10px">GALLERY</div>
+        <div id="galleryStrip" class="gallery-strip"></div>
+        <div class="hud-frame-label" style="margin-top:10px">SESSION</div>
+        <ul id="eventList" class="event-list"></ul>
+        <label class="field theme-field">HUD skin
+          <select id="theme">
+            <option value="anduril">Lattice / Anduril</option>
+            <option value="phosphor">Phosphor CRT</option>
+            <option value="nocturne">Nocturne Amber</option>
+            <option value="arctic">Arctic Daylight</option>
+            <option value="ember">Ember Foundry</option>
+            <option value="radar">Radar Field</option>
+            <option value="slate">Slate Bridge</option>
+          </select>
+        </label>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js?v=19"></script>
 </body>
 </html>
