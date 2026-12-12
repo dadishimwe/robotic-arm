@@ -13,17 +13,21 @@ JOINTS = {
     4: "Gripper",
 }
 CHANNELS = list(JOINTS.keys())
-# UI focuses on these two for the targeting dashboard (others stay in config).
-ACTIVE_CHANNELS = [0, 1]
+# Targeting dashboard: base CR + shoulder + elbow positional.
+ACTIVE_CHANNELS = [0, 1, 2]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, "servo_config.json")
 TOKEN_FILE = os.path.join(BASE_DIR, "servo_token.txt")
+VIEWER_TOKEN_FILE = os.path.join(BASE_DIR, "servo_viewer_token.txt")
+SNAPS_DIR = os.path.join(BASE_DIR, "snaps")
 HEARTBEAT_TIMEOUT = 0.6
 CLAIM_TIMEOUT = 8.0
 MIN_US, MAX_US = 500, 2500
 DEFAULT_MAX_OFFSET_US = 400
 PCA_ADDRESS = 0x40
+# Base CR slew tiers: fraction of configured back/forth offset from stop.
+SLEW_SCALES = {"soft": 0.45, "norm": 1.0, "hard": 1.55}
 
 
 def _continuous_channel():
@@ -35,16 +39,18 @@ def _continuous_channel():
     }
 
 
-def _positional_channel():
-    # MG90S-friendly defaults: wide travel, 90° at center.
+def _positional_channel(angle=90, soft_min=10, soft_max=170):
+    # Wider µs window so HUD 0–180° maps closer to real MG90S throw.
     return {
         "mode": "positional",
-        "min_us": 1000,
+        "min_us": 600,
         "center_us": 1500,
-        "max_us": 2000,
+        "max_us": 2400,
         "angle_min": 0,
         "angle_max": 180,
-        "angle": 90,
+        "soft_min": soft_min,
+        "soft_max": soft_max,
+        "angle": angle,
         "angle_step": 10,
         # Keep CR keys for preset merge compatibility / unused.
         "back": 1400,
@@ -57,17 +63,30 @@ def _default_channels():
     chans = {}
     for ch in CHANNELS:
         if ch == 1:
-            chans[str(ch)] = _positional_channel()
+            chans[str(ch)] = _positional_channel(angle=90, soft_min=10, soft_max=170)
+        elif ch == 2:
+            chans[str(ch)] = _positional_channel(angle=90, soft_min=15, soft_max=165)
         else:
             chans[str(ch)] = _continuous_channel()
     return chans
 
 
 def _default_presets(channels):
+    home = {k: dict(v) for k, v in channels.items()}
+    reach = {k: dict(v) for k, v in channels.items()}
+    fold = {k: dict(v) for k, v in channels.items()}
+    if "1" in reach:
+        reach["1"]["angle"] = 120
+    if "2" in reach:
+        reach["2"]["angle"] = 60
+    if "1" in fold:
+        fold["1"]["angle"] = 20
+    if "2" in fold:
+        fold["2"]["angle"] = 30
     return {
-        "home": {"label": "Home", "channels": {k: dict(v) for k, v in channels.items()}},
-        "reach": {"label": "Reach", "channels": {k: dict(v) for k, v in channels.items()}},
-        "fold": {"label": "Fold", "channels": {k: dict(v) for k, v in channels.items()}},
+        "home": {"label": "HOME", "channels": home},
+        "reach": {"label": "Reach", "channels": reach},
+        "fold": {"label": "PARK", "channels": fold},
     }
 
 
@@ -110,6 +129,11 @@ def default_config():
         "ui": {
             "active_channels": list(ACTIVE_CHANNELS),
             "targeting": True,
+            "slew": "norm",
+            "cam_quality": "lq",
+            "aim_base_ms": 160,
+            "aim_shoulder_deg": 12,
+            "aim_deadzone": 0.05,
         },
     }
 
@@ -151,6 +175,12 @@ def us_to_angle(ch_cfg, us):
 def clamp_angle(ch_cfg, angle):
     a_min = int(ch_cfg.get("angle_min", 0))
     a_max = int(ch_cfg.get("angle_max", 180))
+    if ch_cfg.get("soft_min") is not None:
+        a_min = max(a_min, int(ch_cfg["soft_min"]))
+    if ch_cfg.get("soft_max") is not None:
+        a_max = min(a_max, int(ch_cfg["soft_max"]))
+    if a_min > a_max:
+        a_min, a_max = a_max, a_min
     return max(a_min, min(a_max, int(round(angle))))
 
 
@@ -166,15 +196,21 @@ def _merge_channel(base, saved_ch):
     for key in ("min_us", "center_us", "max_us"):
         if key in saved_ch:
             out[key] = _clamp_pulse(saved_ch[key])
-    for key in ("angle_min", "angle_max", "angle", "angle_step"):
-        if key in saved_ch:
+    for key in ("angle_min", "angle_max", "angle", "angle_step", "soft_min", "soft_max"):
+        if key in saved_ch and saved_ch[key] is not None:
             out[key] = int(saved_ch[key])
     if channel_mode(out) == "positional":
+        if "soft_min" not in out:
+            out["soft_min"] = 10
+        if "soft_max" not in out:
+            out["soft_max"] = 170
         out["angle"] = clamp_angle(out, out.get("angle", 90))
         out["angle_step"] = max(1, min(45, int(out.get("angle_step", 10))))
         # Ensure ordering
         if out["min_us"] > out["max_us"]:
             out["min_us"], out["max_us"] = out["max_us"], out["min_us"]
+        if out.get("soft_min", 0) > out.get("soft_max", 180):
+            out["soft_min"], out["soft_max"] = out["soft_max"], out["soft_min"]
     return out
 
 
@@ -197,14 +233,20 @@ def merge_saved(saved):
         ch_cfg = (saved.get("channels") or {}).get(key, {})
         loaded["channels"][key] = _merge_channel(loaded["channels"][key], ch_cfg)
 
-    # Force dashboard roles: ch0 continuous base, ch1 positional shoulder (unless already set).
+    # Force dashboard roles: ch0 CR base; ch1 shoulder + ch2 elbow positional.
     if channel_mode(loaded["channels"]["0"]) != "continuous":
-        # Keep pulses but mark continuous if user had old data only.
         loaded["channels"]["0"]["mode"] = "continuous"
-    if "mode" not in ((saved.get("channels") or {}).get("1") or {}):
-        # Upgrade legacy ch1 to positional MG90S defaults merged with any pulses.
-        pos = _positional_channel()
-        loaded["channels"]["1"] = _merge_channel(pos, loaded["channels"]["1"])
+    saved_chans = saved.get("channels") or {}
+    if "mode" not in (saved_chans.get("1") or {}):
+        loaded["channels"]["1"] = _merge_channel(_positional_channel(), loaded["channels"]["1"])
+    else:
+        loaded["channels"]["1"]["mode"] = "positional"
+    # Elbow is always positional on this dashboard.
+    loaded["channels"]["2"] = _merge_channel(
+        _positional_channel(angle=90, soft_min=15, soft_max=165),
+        loaded["channels"]["2"],
+    )
+    loaded["channels"]["2"]["mode"] = "positional"
 
     limits = saved.get("limits") or {}
     loaded["limits"]["enabled"] = bool(limits.get("enabled", False))
@@ -222,10 +264,26 @@ def merge_saved(saved):
     if isinstance(ui, dict):
         if "targeting" in ui:
             loaded["ui"]["targeting"] = bool(ui["targeting"])
-        if isinstance(ui.get("active_channels"), list) and ui["active_channels"]:
-            loaded["ui"]["active_channels"] = [
-                int(c) for c in ui["active_channels"] if int(c) in CHANNELS
-            ][:5] or list(ACTIVE_CHANNELS)
+        slew = str(ui.get("slew") or loaded["ui"].get("slew") or "norm").lower()
+        loaded["ui"]["slew"] = slew if slew in SLEW_SCALES else "norm"
+        cq = str(ui.get("cam_quality") or loaded["ui"].get("cam_quality") or "lq").lower()
+        loaded["ui"]["cam_quality"] = cq if cq in ("lq", "hq") else "lq"
+        for key, lo, hi, default in (
+            ("aim_base_ms", 40, 400, 160),
+            ("aim_shoulder_deg", 1, 30, 12),
+        ):
+            raw = ui.get(key, loaded["ui"].get(key, default))
+            try:
+                loaded["ui"][key] = max(lo, min(hi, int(raw)))
+            except (TypeError, ValueError):
+                loaded["ui"][key] = default
+        try:
+            dz = float(ui.get("aim_deadzone", loaded["ui"].get("aim_deadzone", 0.05)))
+            loaded["ui"]["aim_deadzone"] = max(0.0, min(0.4, dz))
+        except (TypeError, ValueError):
+            loaded["ui"]["aim_deadzone"] = 0.05
+        # Dashboard always exposes base + shoulder + elbow.
+        loaded["ui"]["active_channels"] = list(ACTIVE_CHANNELS)
 
     presets = saved.get("presets")
     if isinstance(presets, dict) and presets:
@@ -287,25 +345,41 @@ def save_config(cfg):
         raise
 
 
-def load_or_create_token():
-    env = os.environ.get("SERVO_TOKEN", "").strip()
+def _load_or_create_token_file(path, env_key):
+    env = os.environ.get(env_key, "").strip()
     if env:
         return env
     try:
-        with open(TOKEN_FILE) as f:
+        with open(path) as f:
             token = f.read().strip()
         if token:
             return token
     except FileNotFoundError:
         pass
     token = secrets.token_urlsafe(16)
-    with open(TOKEN_FILE, "w") as f:
+    with open(path, "w") as f:
         f.write(token + "\n")
     try:
-        os.chmod(TOKEN_FILE, 0o600)
+        os.chmod(path, 0o600)
     except OSError:
         pass
     return token
+
+
+def load_or_create_token():
+    return _load_or_create_token_file(TOKEN_FILE, "SERVO_TOKEN")
+
+
+def load_or_create_viewer_token():
+    return _load_or_create_token_file(VIEWER_TOKEN_FILE, "SERVO_VIEWER_TOKEN")
+
+
+def ensure_snaps_dir():
+    try:
+        os.makedirs(SNAPS_DIR, exist_ok=True)
+    except OSError:
+        pass
+    return SNAPS_DIR
 
 
 def effective_direction(cfg, ch, direction):

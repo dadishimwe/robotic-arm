@@ -6,6 +6,7 @@ const THEME_KEY = 'servo_theme';
 const TARGET_KEY = 'arm_targeting';
 const BASE_CH = 0;
 const SHOULDER_CH = 1;
+const ELBOW_CH = 2;
 
 const statusEl = document.getElementById('status');
 const gateEl = document.getElementById('gate');
@@ -19,17 +20,21 @@ let token = sessionStorage.getItem(TOKEN_KEY) || '';
 let latchMode = sessionStorage.getItem(LATCH_KEY) === '1';
 let targetingOn = localStorage.getItem(TARGET_KEY) !== '0';
 let state = null;
-const active = {};
+let role = 'operator';
 let statusTimer = null;
 let baseHoldTimer = null;
 let baseHoldDir = null;
+let camErrorStreak = 0;
+let lastAutoEstop = null;
 const keysDown = new Set();
+const gamepadPrev = {};
 
 function setStatus(msg) { statusEl.textContent = msg || ''; }
 
+function isOperator() { return role === 'operator'; }
+
 function applyTheme(theme) {
   let value = theme || 'anduril';
-  // Product HUD is Lattice/Anduril-dark; migrate legacy prefs that caused light boxed UI.
   if (value === 'system' || value === 'light' || value === 'dark') value = 'anduril';
   document.documentElement.dataset.theme = value;
   localStorage.setItem(THEME_KEY, value);
@@ -38,9 +43,16 @@ function applyTheme(theme) {
 }
 
 function updateModeHint() {
-  modeHint.textContent = latchMode
-    ? 'LOCK · tap L/R to spin base · U/D ±10°'
-    : 'Hold ← → base · tap ↑ ↓ ±10° shoulder · Space stops base';
+  if (!isOperator()) {
+    modeHint.textContent = 'VIEWER · read-only optic';
+    return;
+  }
+  const armed = !!(state && state.armed);
+  modeHint.textContent = armed
+    ? (latchMode
+      ? 'ARMED · LOCK base · click optic to aim · U/D joints'
+      : 'ARMED · hold ← → base · click optic to aim')
+    : 'DISARMED · enable ARMED to drive (LOCK ≠ arm)';
 }
 
 function headers(extra) {
@@ -64,7 +76,10 @@ async function api(url, options) {
     showGate('Wrong or missing token.');
     throw new Error('unauthorized');
   }
-  if (data.hardware || data.running || data.camera || data.config) applyState(data);
+  if (data.role) role = data.role;
+  if (data.hardware || data.running || data.camera || data.config || typeof data.armed === 'boolean') {
+    applyState(data);
+  }
   if (!r.ok) {
     const err = new Error(data.error || 'request failed');
     err.status = r.status;
@@ -86,14 +101,17 @@ function showGate(msg) {
   stopBaseHold();
   appEl.classList.remove('open');
   gateEl.classList.add('open');
+  document.body.classList.remove('is-viewer');
   if (msg) setStatus(msg);
 }
 
 function showApp() {
   gateEl.classList.remove('open');
   appEl.classList.add('open');
+  document.body.classList.toggle('is-viewer', !isOperator());
   setStatus('');
   startPolling();
+  refreshGallery();
 }
 
 function stopPolling() {
@@ -111,11 +129,11 @@ function startPolling() {
 function activeChannels() {
   const fromState = state && (state.active_channels || (state.config && state.config.ui && state.config.ui.active_channels));
   if (Array.isArray(fromState) && fromState.length) return fromState.map(Number);
-  return [BASE_CH, SHOULDER_CH];
+  return [BASE_CH, SHOULDER_CH, ELBOW_CH];
 }
 
-function shoulderCfg() {
-  return (state && state.config && state.config.channels && state.config.channels[String(SHOULDER_CH)]) || {};
+function chCfg(ch) {
+  return (state && state.config && state.config.channels && state.config.channels[String(ch)]) || {};
 }
 
 function cameraStreamUrl() {
@@ -144,7 +162,18 @@ function renderCamera(cam) {
   const snapBtn = document.getElementById('cameraSnap');
   const feed = document.getElementById('cameraFeed');
   const placeholder = document.getElementById('cameraPlaceholder');
+  const opticLabel = document.getElementById('opticLabel');
+  const qBtn = document.getElementById('camQuality');
   if (!cam) return;
+
+  if (opticLabel) {
+    const be = (cam.backend || '').toUpperCase() || 'OPTIC';
+    opticLabel.textContent = 'OPTIC // ' + be;
+  }
+  if (qBtn) {
+    const q = (cam.quality || (state && state.config && state.config.ui && state.config.ui.cam_quality) || 'lq').toUpperCase();
+    qBtn.textContent = q;
+  }
 
   if (!cam.available) {
     if (note) note.textContent = (cam.error || 'NO SENSOR').toUpperCase().slice(0, 48);
@@ -158,21 +187,19 @@ function renderCamera(cam) {
 
   if (note) {
     note.textContent = cam.streaming
-      ? ('LIVE ' + ((cam.size && cam.size.join('×')) || '640×480'))
+      ? ('LIVE ' + ((cam.size && cam.size.join('×')) || ''))
       : 'STANDBY';
   }
-  if (snapBtn) snapBtn.disabled = false;
+  if (snapBtn) snapBtn.disabled = !isOperator();
+  if (startBtn) startBtn.disabled = !isOperator() || !!cam.streaming;
+  if (stopBtn) stopBtn.disabled = !isOperator() || !cam.streaming;
   if (cam.streaming) {
-    if (startBtn) startBtn.disabled = true;
-    if (stopBtn) stopBtn.disabled = false;
     if (feed && (!feed.src || feed.hidden)) {
       feed.hidden = false;
       if (placeholder) placeholder.hidden = true;
       feed.src = cameraStreamUrl();
     }
   } else {
-    if (startBtn) startBtn.disabled = false;
-    if (stopBtn) stopBtn.disabled = true;
     if (feed && feed.src) {
       feed.removeAttribute('src');
       feed.hidden = true;
@@ -191,15 +218,18 @@ function setTargeting(on, persist) {
   const toggle = document.getElementById('targetingToggle');
   if (toggle) toggle.checked = targetingOn;
   localStorage.setItem(TARGET_KEY, targetingOn ? '1' : '0');
-  if (persist) post('/api/ui', { targeting: targetingOn });
+  if (persist && isOperator()) post('/api/ui', { targeting: targetingOn });
 }
 
 function renderStatusStrip() {
   if (!state) return;
   const labels = (state.config && state.config.labels) || {};
   const parts = [];
+  parts.push('<span class="pill ' + (state.armed ? 'danger' : '') + '">'
+    + (state.armed ? 'ARMED' : 'SAFE') + '</span>');
   parts.push('<span class="pill ' + (state.hardware && state.hardware.connected ? 'on' : 'warn') + '">'
     + (state.hardware && state.hardware.connected ? 'BOARD OK' : 'DEMO') + '</span>');
+  if (role === 'viewer') parts.push('<span class="pill warn">VIEWER</span>');
   if (state.camera) {
     let camCls = 'pill';
     let camText = 'CAM OFF';
@@ -224,39 +254,73 @@ function renderStatusStrip() {
     parts.push('<span class="' + cls + '">' + text + '</span>');
   });
   statusStrip.innerHTML = parts.join('');
-  toolbar.classList.toggle('armed', !!(state.any_latched || state.any_running));
+  toolbar.classList.toggle('is-armed', !!state.armed);
+  toolbar.classList.toggle('is-viewer', !isOperator());
+
+  if (state.auto_estop_reason && state.auto_estop_reason !== lastAutoEstop) {
+    lastAutoEstop = state.auto_estop_reason;
+    setStatus('Auto E-STOP: ' + state.auto_estop_reason);
+  }
+}
+
+function renderJoint(ch, displayId, sliderId, hudId, prefix) {
+  const cfg = chCfg(ch);
+  const angle = cfg.angle != null ? Number(cfg.angle) : 90;
+  const step = cfg.angle_step != null ? Number(cfg.angle_step) : 10;
+  const softMin = cfg.soft_min != null ? Number(cfg.soft_min) : 0;
+  const softMax = cfg.soft_max != null ? Number(cfg.soft_max) : 180;
+  const display = document.getElementById(displayId);
+  const slider = document.getElementById(sliderId);
+  const hud = document.getElementById(hudId);
+  if (display) display.textContent = angle + '°';
+  if (hud) hud.textContent = prefix + ' ' + angle + '°';
+  if (slider && document.activeElement !== slider) {
+    slider.min = String(softMin);
+    slider.max = String(softMax);
+    slider.step = String(step);
+    slider.value = String(angle);
+    slider.disabled = !isOperator();
+  }
 }
 
 function renderShoulder() {
-  const cfg = shoulderCfg();
-  const angle = cfg.angle != null ? Number(cfg.angle) : 90;
+  renderJoint(SHOULDER_CH, 'angleDisplay', 'angleSlider', 'shoulderHudAngle', 'SH');
+  const cfg = chCfg(SHOULDER_CH);
   const step = cfg.angle_step != null ? Number(cfg.angle_step) : 10;
-  const display = document.getElementById('angleDisplay');
-  const slider = document.getElementById('angleSlider');
-  const hud = document.getElementById('shoulderHudAngle');
-  if (display) display.textContent = angle + '°';
-  if (hud) hud.textContent = 'SH ' + angle + '°';
-  if (slider && document.activeElement !== slider) {
-    slider.min = String(cfg.angle_min != null ? cfg.angle_min : 0);
-    slider.max = String(cfg.angle_max != null ? cfg.angle_max : 180);
-    slider.step = String(step);
-    slider.value = String(angle);
-  }
   const minIn = document.getElementById('posMinUs');
   const maxIn = document.getElementById('posMaxUs');
-  if (minIn && document.activeElement !== minIn) minIn.value = cfg.min_us != null ? cfg.min_us : 1000;
-  if (maxIn && document.activeElement !== maxIn) maxIn.value = cfg.max_us != null ? cfg.max_us : 2000;
+  const softMin = document.getElementById('softMin');
+  const softMax = document.getElementById('softMax');
+  if (minIn && document.activeElement !== minIn) minIn.value = cfg.min_us != null ? cfg.min_us : 600;
+  if (maxIn && document.activeElement !== maxIn) maxIn.value = cfg.max_us != null ? cfg.max_us : 2400;
+  if (softMin && document.activeElement !== softMin) softMin.value = cfg.soft_min != null ? cfg.soft_min : 10;
+  if (softMax && document.activeElement !== softMax) softMax.value = cfg.soft_max != null ? cfg.soft_max : 170;
   ['angleUp', 'angleDown'].forEach((id) => {
     const btn = document.getElementById(id);
     if (!btn) return;
     const sign = id === 'angleUp' ? 1 : -1;
     btn.dataset.delta = String(sign * step);
     btn.textContent = (sign > 0 ? '+' : '−') + step + '°';
+    btn.disabled = !isOperator();
   });
   const dpadUp = document.getElementById('dpadUp');
   const dpadDown = document.getElementById('dpadDown');
   if (dpadUp) dpadUp.dataset.delta = String(step);
   if (dpadDown) dpadDown.dataset.delta = String(-step);
+}
+
+function renderElbow() {
+  renderJoint(ELBOW_CH, 'elbowDisplay', 'elbowSlider', 'elbowHudAngle', 'EL');
+  const cfg = chCfg(ELBOW_CH);
+  const step = cfg.angle_step != null ? Number(cfg.angle_step) : 10;
+  ['elbowUp', 'elbowDown'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    const sign = id === 'elbowUp' ? 1 : -1;
+    btn.dataset.delta = String(sign * step);
+    btn.textContent = (sign > 0 ? '+' : '−') + step + '°';
+    btn.disabled = !isOperator();
+  });
 }
 
 function renderBase() {
@@ -268,6 +332,46 @@ function renderBase() {
   if (baseHud) baseHud.textContent = 'BASE ' + text;
   document.querySelectorAll('[data-ch="' + BASE_CH + '"]').forEach((btn) => {
     btn.classList.toggle('on', !!(run && btn.dataset.dir === run));
+  });
+}
+
+function renderSlew() {
+  const slew = (state && state.config && state.config.ui && state.config.ui.slew) || 'norm';
+  document.querySelectorAll('.slew-btn').forEach((btn) => {
+    btn.classList.toggle('on', btn.dataset.slew === slew);
+    btn.disabled = !isOperator();
+  });
+}
+
+function renderArmed() {
+  const el = document.getElementById('armedToggle');
+  if (el) {
+    el.checked = !!(state && state.armed);
+    el.disabled = !isOperator();
+  }
+  updateModeHint();
+}
+
+function renderEvents() {
+  const list = document.getElementById('eventList');
+  if (!list) return;
+  const events = (state && state.events) || [];
+  list.replaceChildren();
+  if (!isOperator()) {
+    const li = document.createElement('li');
+    li.textContent = 'Operator only';
+    list.appendChild(li);
+    return;
+  }
+  events.slice().reverse().forEach((ev) => {
+    const li = document.createElement('li');
+    const bits = [ev.ts || '', ev.kind || ''];
+    Object.keys(ev).forEach((k) => {
+      if (k === 'ts' || k === 'kind') return;
+      bits.push(k + '=' + ev[k]);
+    });
+    li.textContent = bits.join(' ');
+    list.appendChild(li);
   });
 }
 
@@ -284,38 +388,57 @@ function renderTools() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = presets[name].label || name;
-    btn.onclick = () => post('/api/presets/' + encodeURIComponent(name) + '/apply', {});
+    btn.disabled = !isOperator();
+    btn.onclick = () => applyPreset(name);
     presetList.appendChild(btn);
   });
   Object.keys(sequences).forEach((name) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = sequences[name].label || name;
+    btn.disabled = !isOperator();
     btn.onclick = () => post('/api/sequences/' + encodeURIComponent(name) + '/run', {});
     sequenceList.appendChild(btn);
   });
   const maxOffset = document.getElementById('maxOffset');
   if (maxOffset && document.activeElement !== maxOffset) {
     maxOffset.value = state.config.max_offset_us || 400;
+    maxOffset.disabled = !isOperator();
   }
   const cut = document.getElementById('cut');
-  if (cut) cut.checked = !!state.config.cut_signal;
+  if (cut) {
+    cut.checked = !!state.config.cut_signal;
+    cut.disabled = !isOperator();
+  }
   const enc = document.getElementById('encoderNote');
   if (enc && state.config.encoders) enc.textContent = state.config.encoders.note || '';
+  renderSlew();
+  renderEvents();
 }
 
 function applyState(data) {
   state = Object.assign({}, state || {}, data);
   if (data.config) state.config = data.config;
+  if (data.role) role = data.role;
+  if (typeof data.armed === 'boolean') state.armed = data.armed;
   renderHardware(state.hardware);
   renderCamera(state.camera);
   renderStatusStrip();
   renderBase();
   renderShoulder();
+  renderElbow();
+  renderArmed();
   renderTools();
-  if (state.config && state.config.ui && typeof state.config.ui.targeting === 'boolean') {
-    // Prefer server only on first unlock if local unset — keep local toggle authoritative while session runs.
+  watchCameraHealth();
+}
+
+function watchCameraHealth() {
+  const feed = document.getElementById('cameraFeed');
+  if (!feed || !state || !state.camera || !state.camera.streaming) {
+    camErrorStreak = 0;
+    return;
   }
+  // Rely on img error handler (bound once below).
 }
 
 function stopBaseHold() {
@@ -328,7 +451,15 @@ function stopBaseHold() {
   document.querySelectorAll('[data-ch="' + BASE_CH + '"]').forEach((b) => b.classList.remove('on'));
 }
 
+function ensureArmedOrToast() {
+  if (state && state.armed) return true;
+  setStatus('Arm the system (ARMED) before driving.');
+  return false;
+}
+
 function startBaseHold(dir) {
+  if (!isOperator()) return;
+  if (!ensureArmedOrToast()) return;
   if (latchMode) {
     const cur = state && state.running && state.running[String(BASE_CH)];
     if (cur === dir) {
@@ -346,15 +477,26 @@ function startBaseHold(dir) {
   }, HOLD_INTERVAL);
 }
 
-function nudgeShoulder(delta) {
-  return post('/api/position', { ch: SHOULDER_CH, delta: Number(delta) });
+function nudgeJoint(ch, delta) {
+  if (!isOperator()) return;
+  if (!ensureArmedOrToast()) return;
+  return post('/api/position', { ch, delta: Number(delta) });
 }
 
-function setShoulderAngle(angle) {
-  return post('/api/position', { ch: SHOULDER_CH, angle: Number(angle) });
+function setJointAngle(ch, angle) {
+  if (!isOperator()) return;
+  if (!ensureArmedOrToast()) return;
+  return post('/api/position', { ch, angle: Number(angle) });
+}
+
+function applyPreset(name) {
+  if (!isOperator()) return;
+  if (!ensureArmedOrToast()) return;
+  return post('/api/presets/' + encodeURIComponent(name) + '/apply', {});
 }
 
 function bindHoldButton(btn, dir) {
+  if (!btn) return;
   const start = (e) => {
     e.preventDefault();
     try { btn.setPointerCapture(e.pointerId); } catch (_e) { /* ignore */ }
@@ -368,6 +510,71 @@ function bindHoldButton(btn, dir) {
   btn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
+function containMetrics(el) {
+  const rect = el.getBoundingClientRect();
+  const feed = document.getElementById('cameraFeed');
+  let contentW = rect.width;
+  let contentH = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (feed && feed.naturalWidth && feed.naturalHeight) {
+    const scale = Math.min(rect.width / feed.naturalWidth, rect.height / feed.naturalHeight);
+    contentW = feed.naturalWidth * scale;
+    contentH = feed.naturalHeight * scale;
+    offsetX = (rect.width - contentW) / 2;
+    offsetY = (rect.height - contentH) / 2;
+  }
+  return { rect, contentW, contentH, offsetX, offsetY };
+}
+
+function handleOpticClick(e) {
+  if (!isOperator() || !targetingOn) return;
+  if (!ensureArmedOrToast()) return;
+  const viewport = document.getElementById('opticViewport');
+  const { rect, contentW, contentH, offsetX, offsetY } = containMetrics(viewport);
+  const x = e.clientX - rect.left - offsetX;
+  const y = e.clientY - rect.top - offsetY;
+  if (x < 0 || y < 0 || x > contentW || y > contentH) return;
+  const dx = (x / contentW) * 2 - 1;
+  const dy = (y / contentH) * 2 - 1;
+  setStatus('AIM dx=' + dx.toFixed(2) + ' dy=' + dy.toFixed(2));
+  post('/api/aim', { dx, dy });
+}
+
+async function refreshGallery() {
+  const strip = document.getElementById('galleryStrip');
+  if (!strip || !token) return;
+  try {
+    const data = await api('/api/camera/gallery');
+    strip.replaceChildren();
+    (data.items || []).forEach((item) => {
+      const fig = document.createElement('figure');
+      const a = document.createElement('a');
+      a.href = '/api/camera/gallery/' + encodeURIComponent(item.name) + '?token=' + encodeURIComponent(token);
+      a.target = '_blank';
+      a.rel = 'noopener';
+      const img = document.createElement('img');
+      img.src = a.href;
+      img.alt = item.name;
+      a.appendChild(img);
+      fig.appendChild(a);
+      if (isOperator()) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'snap-del';
+        del.textContent = '×';
+        del.onclick = async (ev) => {
+          ev.preventDefault();
+          await api('/api/camera/gallery/' + encodeURIComponent(item.name), { method: 'DELETE', body: {} });
+          refreshGallery();
+        };
+        fig.appendChild(del);
+      }
+      strip.appendChild(fig);
+    });
+  } catch (_e) { /* ignore */ }
+}
+
 async function unlock(nextToken) {
   token = (nextToken || '').trim();
   if (!token) {
@@ -375,10 +582,10 @@ async function unlock(nextToken) {
     return;
   }
   try {
-    const info = await api('/api/config');
+    const info = await api('/api/hello', { method: 'POST', body: {} });
     sessionStorage.setItem(TOKEN_KEY, token);
     document.getElementById('latch').checked = latchMode;
-    updateModeHint();
+    role = info.role || role;
     applyState(info);
     setTargeting(targetingOn, false);
     showApp();
@@ -405,27 +612,51 @@ document.getElementById('latch').addEventListener('change', (e) => {
   updateModeHint();
   if (!latchMode) stopBaseHold();
 });
+document.getElementById('armedToggle').addEventListener('change', (e) => {
+  post('/api/arm', { armed: e.target.checked });
+});
 document.getElementById('targetingToggle').addEventListener('change', (e) => {
   setTargeting(e.target.checked, true);
 });
 document.getElementById('theme').addEventListener('change', (e) => applyTheme(e.target.value));
 
+document.getElementById('homeBtn').addEventListener('click', () => applyPreset('home'));
+document.getElementById('parkBtn').addEventListener('click', () => applyPreset('fold'));
+document.querySelectorAll('.slew-btn').forEach((btn) => {
+  btn.addEventListener('click', () => post('/api/ui', { slew: btn.dataset.slew }));
+});
+document.getElementById('camQuality').addEventListener('click', () => {
+  const cur = (state && state.config && state.config.ui && state.config.ui.cam_quality) || 'lq';
+  const next = cur === 'lq' ? 'hq' : 'lq';
+  post('/api/ui', { cam_quality: next });
+});
+
 bindHoldButton(document.getElementById('dpadLeft'), 'back');
 bindHoldButton(document.getElementById('dpadRight'), 'forth');
 document.getElementById('dpadStop').addEventListener('click', () => stopBaseHold());
-document.getElementById('dpadUp').addEventListener('click', () => nudgeShoulder(10));
-document.getElementById('dpadDown').addEventListener('click', () => nudgeShoulder(-10));
-document.getElementById('angleUp').addEventListener('click', (e) => nudgeShoulder(e.currentTarget.dataset.delta || 10));
-document.getElementById('angleDown').addEventListener('click', (e) => nudgeShoulder(e.currentTarget.dataset.delta || -10));
-document.getElementById('angleSlider').addEventListener('change', (e) => setShoulderAngle(e.target.value));
+document.getElementById('dpadUp').addEventListener('click', () => nudgeJoint(SHOULDER_CH, 10));
+document.getElementById('dpadDown').addEventListener('click', () => nudgeJoint(SHOULDER_CH, -10));
+document.getElementById('angleUp').addEventListener('click', (e) => nudgeJoint(SHOULDER_CH, e.currentTarget.dataset.delta || 10));
+document.getElementById('angleDown').addEventListener('click', (e) => nudgeJoint(SHOULDER_CH, e.currentTarget.dataset.delta || -10));
+document.getElementById('angleSlider').addEventListener('change', (e) => setJointAngle(SHOULDER_CH, e.target.value));
 document.getElementById('angleSlider').addEventListener('input', (e) => {
   document.getElementById('angleDisplay').textContent = e.target.value + '°';
 });
+document.getElementById('elbowUp').addEventListener('click', (e) => nudgeJoint(ELBOW_CH, e.currentTarget.dataset.delta || 10));
+document.getElementById('elbowDown').addEventListener('click', (e) => nudgeJoint(ELBOW_CH, e.currentTarget.dataset.delta || -10));
+document.getElementById('elbowSlider').addEventListener('change', (e) => setJointAngle(ELBOW_CH, e.target.value));
+document.getElementById('elbowSlider').addEventListener('input', (e) => {
+  document.getElementById('elbowDisplay').textContent = e.target.value + '°';
+});
 
 document.getElementById('posCalSave').addEventListener('click', () => {
-  const min_us = parseInt(document.getElementById('posMinUs').value, 10);
-  const max_us = parseInt(document.getElementById('posMaxUs').value, 10);
-  post('/api/config', { ch: SHOULDER_CH, min_us, max_us });
+  post('/api/config', {
+    ch: SHOULDER_CH,
+    min_us: parseInt(document.getElementById('posMinUs').value, 10),
+    max_us: parseInt(document.getElementById('posMaxUs').value, 10),
+    soft_min: parseInt(document.getElementById('softMin').value, 10),
+    soft_max: parseInt(document.getElementById('softMax').value, 10),
+  });
 });
 
 document.getElementById('presetSave').addEventListener('click', async () => {
@@ -437,6 +668,7 @@ document.getElementById('maxOffset').addEventListener('change', (e) => {
   post('/api/config', { max_offset_us: parseInt(e.target.value, 10) });
 });
 document.getElementById('selfTest').addEventListener('click', async () => {
+  if (!ensureArmedOrToast()) return;
   if (!confirm('Run a short motion test on active joints?')) return;
   setStatus('Self-test…');
   try {
@@ -446,6 +678,8 @@ document.getElementById('selfTest').addEventListener('click', async () => {
     setStatus(err.message || 'Self-test failed');
   }
 });
+
+document.getElementById('opticViewport').addEventListener('click', handleOpticClick);
 
 document.getElementById('cameraStart').addEventListener('click', async () => {
   setStatus('Starting optic…');
@@ -501,14 +735,26 @@ document.getElementById('cameraSnap').addEventListener('click', async () => {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    setStatus('Snapshot saved.');
+    setStatus('Snapshot saved to gallery.');
+    refreshGallery();
   } catch (err) {
     setStatus(err.message || 'Snapshot failed');
   }
 });
 
-// Need config POST to accept min_us/max_us for positional channel
-// (handled in web.py — add if missing)
+const feedEl = document.getElementById('cameraFeed');
+if (feedEl) {
+  feedEl.addEventListener('error', () => {
+    camErrorStreak += 1;
+    if (camErrorStreak >= 2 && state && state.armed) {
+      setStatus('Camera stream lost — E-STOP');
+      stopBaseHold();
+      post('/api/stop', { all: true, estop: true });
+      camErrorStreak = 0;
+    }
+  });
+  feedEl.addEventListener('load', () => { camErrorStreak = 0; });
+}
 
 window.addEventListener('keydown', (e) => {
   if (!appEl.classList.contains('open')) return;
@@ -526,10 +772,16 @@ window.addEventListener('keydown', (e) => {
     startBaseHold('forth');
   } else if (e.code === 'ArrowUp') {
     e.preventDefault();
-    nudgeShoulder(10);
+    nudgeJoint(SHOULDER_CH, 10);
   } else if (e.code === 'ArrowDown') {
     e.preventDefault();
-    nudgeShoulder(-10);
+    nudgeJoint(SHOULDER_CH, -10);
+  } else if (e.code === 'KeyQ') {
+    e.preventDefault();
+    nudgeJoint(ELBOW_CH, 10);
+  } else if (e.code === 'KeyA') {
+    e.preventDefault();
+    nudgeJoint(ELBOW_CH, -10);
   } else if (e.code === 'Space') {
     e.preventDefault();
     stopBaseHold();
@@ -552,6 +804,42 @@ window.addEventListener('blur', () => {
   keysDown.clear();
   if (!latchMode) stopBaseHold();
 });
+
+function pollGamepad() {
+  if (!appEl.classList.contains('open') || !isOperator()) {
+    requestAnimationFrame(pollGamepad);
+    return;
+  }
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (let i = 0; i < pads.length; i++) {
+    const gp = pads[i];
+    if (!gp) continue;
+    const ax0 = gp.axes[0] || 0;
+    const ax1 = gp.axes[1] || 0;
+    const dead = 0.35;
+    if (Math.abs(ax0) > dead) {
+      if (ax0 < 0) startBaseHold('back');
+      else startBaseHold('forth');
+    } else if (baseHoldDir && !latchMode && !(keysDown.has('ArrowLeft') || keysDown.has('ArrowRight'))) {
+      // release if stick centered and not keyboard-holding
+      const prev = gamepadPrev[gp.index] || {};
+      if (prev.ax0 && Math.abs(prev.ax0) > dead) stopBaseHold();
+    }
+    const buttons = gp.buttons || [];
+    const up = buttons[12] && buttons[12].pressed;
+    const down = buttons[13] && buttons[13].pressed;
+    const prev = gamepadPrev[gp.index] || {};
+    if (up && !prev.up) nudgeJoint(SHOULDER_CH, 10);
+    if (down && !prev.down) nudgeJoint(SHOULDER_CH, -10);
+    if (buttons[1] && buttons[1].pressed && !prev.b) {
+      stopBaseHold();
+      post('/api/stop', { all: true, estop: true });
+    }
+    gamepadPrev[gp.index] = { ax0, up, down, b: !!(buttons[1] && buttons[1].pressed) };
+  }
+  requestAnimationFrame(pollGamepad);
+}
+requestAnimationFrame(pollGamepad);
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'anduril');
 setTargeting(targetingOn, false);

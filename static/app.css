@@ -576,10 +576,12 @@ button:disabled {
 .dpad {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(3, 56px);
-  gap: 6px;
-  max-width: 220px;
+  grid-template-rows: repeat(3, minmax(56px, 64px));
+  gap: 8px;
+  max-width: 260px;
+  width: 100%;
   margin: 8px auto 0;
+  padding-bottom: env(safe-area-inset-bottom, 0);
 }
 
 .dpad-btn {
@@ -637,8 +639,108 @@ button:disabled {
 
 .hidden-cards { display: none !important; }
 
-.toolbar.armed {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent);
+.hud-topbar.is-armed {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent);
+}
+.hud-topbar.is-viewer .arm-check,
+.hud-topbar.is-viewer .park-row,
+body.is-viewer #parkRow,
+body.is-viewer .dpad-panel,
+body.is-viewer #elbowPanel .angle-actions,
+body.is-viewer #angleUp,
+body.is-viewer #angleDown,
+body.is-viewer #elbowUp,
+body.is-viewer #elbowDown {
+  /* viewer still sees readouts; drive chrome muted via JS disabled */
+}
+
+.arm-check input:checked + span,
+.arm-check:has(input:checked) {
+  color: var(--danger);
+}
+
+.park-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-shrink: 0;
+}
+.park-btn {
+  min-width: 88px;
+  font-weight: 700;
+}
+.slew-group {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.slew-btn.on {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+}
+
+.gallery-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 6px 0;
+  min-height: 64px;
+}
+.gallery-strip a,
+.gallery-strip figure {
+  margin: 0;
+  flex: 0 0 auto;
+  position: relative;
+}
+.gallery-strip img {
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  display: block;
+}
+.gallery-strip button.snap-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-height: 22px;
+  padding: 0 6px;
+  font-size: 0.65rem;
+}
+
+.event-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  max-height: 140px;
+  overflow: auto;
+  font-size: 0.68rem;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+.event-list li {
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.hud-viewport {
+  cursor: crosshair;
+}
+
+@media (max-width: 960px) {
+  .dpad {
+    max-width: 300px;
+    grid-template-rows: repeat(3, 72px);
+  }
+  .dpad-btn {
+    font-size: 1.35rem;
+  }
+  .park-row {
+    padding: 0 2px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

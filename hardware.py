@@ -8,6 +8,7 @@ from config import (
     MIN_US,
     MAX_US,
     PCA_ADDRESS,
+    SLEW_SCALES,
     angle_to_us,
     channel_mode,
     clamp_angle,
@@ -16,11 +17,13 @@ from config import (
     save_config,
 )
 
-lock = threading.Lock()
+lock = threading.RLock()
 running = {ch: None for ch in CHANNELS}
 latched = {ch: False for ch in CHANNELS}
 last_beat = {ch: 0.0 for ch in CHANNELS}
 was_connected = False
+armed = False
+last_auto_estop_reason = None
 
 pca = None
 cfg = None
@@ -59,6 +62,38 @@ def set_hardware_status(connected, error=None):
         hardware["lost"] = True
 
 
+def is_armed():
+    return bool(armed)
+
+
+def set_armed(value, stop_motion=True):
+    """Arming gate: off by default. Disarm stops motion and cuts PWM."""
+    global armed
+    armed = bool(value)
+    if not armed and stop_motion:
+        stop_all(force_cut=True)
+    return armed
+
+
+def require_armed():
+    if not armed:
+        raise PermissionError("not armed")
+
+
+def auto_estop(reason="pca_lost"):
+    """Cut all motion, disarm, record reason. Caller should hold lock."""
+    global last_auto_estop_reason
+    last_auto_estop_reason = str(reason)[:80]
+    set_armed(False, stop_motion=True)
+    try:
+        import session_log
+
+        session_log.log("auto_estop", reason=last_auto_estop_reason)
+    except Exception:
+        pass
+    return last_auto_estop_reason
+
+
 def init_hardware():
     """Try to open the PCA9685. On failure, keep running in UI-only mode."""
     global pca
@@ -95,6 +130,8 @@ def probe_still_connected():
     if pca is None:
         if was_connected:
             set_hardware_status(False, hardware.get("error") or "PCA9685 connection lost")
+            if armed:
+                auto_estop("pca_lost")
         return False
     try:
         # Reading mode register is enough to detect a bus drop on many boards.
@@ -108,6 +145,8 @@ def probe_still_connected():
                 pass
             pca = None
             set_hardware_status(False, f"PCA9685 connection lost: {exc}")
+            if armed:
+                auto_estop("pca_lost")
         return False
 
 
@@ -131,9 +170,20 @@ def cut_channel(ch):
         set_hardware_status(False, f"PCA9685 write failed: {exc}")
 
 
+def _slew_scale():
+    name = str((cfg.get("ui") or {}).get("slew") or "norm").lower()
+    return SLEW_SCALES.get(name, 1.0)
+
+
 def drive_pulse(ch, pulse_key):
-    """Apply a named pulse with soft speed limiting."""
-    raw = cfg["channels"][str(ch)][pulse_key]
+    """Apply a named pulse with soft speed limiting and slew tier."""
+    ch_cfg = cfg["channels"][str(ch)]
+    raw = int(ch_cfg[pulse_key])
+    if pulse_key in ("back", "forth") and channel_mode(ch_cfg) != "positional":
+        stop = int(ch_cfg.get("stop", 1500))
+        scale = _slew_scale()
+        delta = int(round((raw - stop) * scale))
+        raw = stop + delta
     set_us(ch, clamp_drive_pulse(cfg, ch, pulse_key, raw))
 
 
@@ -251,6 +301,8 @@ def motion_snapshot():
         "latched": {str(ch): latched[ch] for ch in CHANNELS},
         "any_latched": any_latched,
         "any_running": any_running,
+        "armed": bool(armed),
+        "auto_estop_reason": last_auto_estop_reason,
     }
 
 

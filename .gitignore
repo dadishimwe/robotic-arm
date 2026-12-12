@@ -1,5 +1,8 @@
 servo_config.json
 servo_token.txt
+servo_viewer_token.txt
+servo_session.jsonl
+snaps/
 __pycache__/
 *.pyc
 .DS_Store

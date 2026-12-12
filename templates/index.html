@@ -25,7 +25,7 @@
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icon.svg">
-<link rel="stylesheet" href="/static/app.css?v=12">
+<link rel="stylesheet" href="/static/app.css?v=13">
 </head>
 <body>
 <div class="shell hud-shell">
@@ -33,7 +33,7 @@
     <div class="panel gate-panel">
       <div class="hud-frame-label">SECURE ACCESS</div>
       <h1>ARM CONTROL</h1>
-      <p class="sub">Enter operator token from Pi console or servo_token.txt.</p>
+      <p class="sub">Operator or viewer token from Pi console (<code>servo_token.txt</code> / <code>servo_viewer_token.txt</code>).</p>
       <div class="gate-row">
         <label class="field">TOKEN
           <input type="password" id="token" autocomplete="current-password">
@@ -49,30 +49,42 @@
         <span class="hud-mark" aria-hidden="true"></span>
         <div>
           <h1>ARM CONTROL</h1>
-          <p class="sub" id="modeHint">L/R hold base · U/D ±10° shoulder</p>
+          <p class="sub" id="modeHint">Arm to drive · click optic to aim</p>
         </div>
       </div>
       <div id="statusStrip" class="hud-telemetry" aria-live="polite"></div>
       <div class="hud-top-actions">
-        <label class="check"><input type="checkbox" id="latch"> LOCK</label>
+        <label class="check arm-check"><input type="checkbox" id="armedToggle"> ARMED</label>
+        <label class="check" title="Latch base spin without holding (not the same as ARMED)"><input type="checkbox" id="latch"> LOCK base</label>
         <label class="check"><input type="checkbox" id="cut"> CUT PWM</label>
         <label class="check"><input type="checkbox" id="targetingToggle" checked> TARGETING</label>
         <button class="ghost" id="cameraStart" type="button">CAM ON</button>
         <button class="ghost" id="cameraStop" type="button" disabled>CAM OFF</button>
         <button class="ghost" id="cameraSnap" type="button" disabled>SNAP</button>
+        <button class="ghost" id="camQuality" type="button">LQ</button>
         <button class="stopall" id="stopall" type="button">E-STOP</button>
       </div>
     </header>
 
     <div id="hwBanner" class="banner" role="status"></div>
 
+    <div class="park-row" id="parkRow">
+      <button type="button" class="ghost park-btn" id="homeBtn" data-preset="home">HOME</button>
+      <button type="button" class="ghost park-btn" id="parkBtn" data-preset="fold">PARK</button>
+      <div class="slew-group" role="group" aria-label="Base slew">
+        <button type="button" class="ghost slew-btn" data-slew="soft">SOFT</button>
+        <button type="button" class="ghost slew-btn" data-slew="norm">NORM</button>
+        <button type="button" class="ghost slew-btn" data-slew="hard">HARD</button>
+      </div>
+    </div>
+
     <main class="hud-main">
       <section class="hud-optic" id="cameraPanel" aria-label="Optic">
         <div class="hud-optic-chrome">
-          <span>OPTIC // CSI</span>
+          <span id="opticLabel">OPTIC</span>
           <span id="cameraNote">STANDBY</span>
         </div>
-        <div class="camera-viewport hud-viewport" id="opticViewport">
+        <div class="camera-viewport hud-viewport" id="opticViewport" title="Click to aim when ARMED + TARGETING">
           <img id="cameraFeed" alt="Live camera feed" hidden>
           <div id="cameraPlaceholder" class="camera-placeholder">NO SIGNAL</div>
           <div id="crosshair" class="crosshair is-on" aria-hidden="true">
@@ -88,6 +100,7 @@
           <div class="hud-optic-meta">
             <span id="baseHudStatus">BASE IDLE</span>
             <span id="shoulderHudAngle">SH 90°</span>
+            <span id="elbowHudAngle">EL 90°</span>
           </div>
         </div>
       </section>
@@ -96,7 +109,7 @@
         <div class="hud-panel">
           <div class="hud-frame-label">BASE // CH0 MG996R CR</div>
           <p class="hud-readout" id="baseReadout">IDLE</p>
-          <p class="note">Hold ◀ ▶ or keyboard ← →</p>
+          <p class="note">Hold ◀ ▶ · LOCK latches spin · Soft/Norm/Hard slew</p>
         </div>
 
         <div class="hud-panel">
@@ -108,13 +121,25 @@
             <button type="button" class="ghost" id="angleUp" data-delta="10">+10°</button>
           </div>
           <details class="cal-details">
-            <summary>Calibrate µs limits</summary>
+            <summary>Calibrate µs + soft limits</summary>
             <div class="cal-grid">
-              <label>MIN <input id="posMinUs" type="number" min="500" max="2500" step="10"></label>
-              <label>MAX <input id="posMaxUs" type="number" min="500" max="2500" step="10"></label>
+              <label>MIN µs <input id="posMinUs" type="number" min="500" max="2500" step="10"></label>
+              <label>MAX µs <input id="posMaxUs" type="number" min="500" max="2500" step="10"></label>
+              <label>SOFT MIN ° <input id="softMin" type="number" min="0" max="180" step="1"></label>
+              <label>SOFT MAX ° <input id="softMax" type="number" min="0" max="180" step="1"></label>
             </div>
             <button type="button" class="ghost" id="posCalSave">Save limits</button>
           </details>
+        </div>
+
+        <div class="hud-panel" id="elbowPanel">
+          <div class="hud-frame-label">ELBOW // CH2 POSITIONAL</div>
+          <div class="angle-display" id="elbowDisplay">90°</div>
+          <input id="elbowSlider" class="angle-slider" type="range" min="0" max="180" step="10" value="90">
+          <div class="angle-actions">
+            <button type="button" class="ghost" id="elbowDown" data-delta="-10">−10°</button>
+            <button type="button" class="ghost" id="elbowUp" data-delta="10">+10°</button>
+          </div>
         </div>
 
         <div class="hud-panel dpad-panel">
@@ -129,7 +154,7 @@
         </div>
 
         <details class="hud-panel more-panel">
-          <summary>MORE // PRESETS</summary>
+          <summary>MORE // PRESETS / GALLERY</summary>
           <div id="presetList" class="chip-row"></div>
           <div class="inline-actions">
             <input id="presetName" type="text" placeholder="preset id" maxlength="40">
@@ -142,6 +167,10 @@
           </label>
           <button class="ghost" id="selfTest" type="button">Self-test</button>
           <p class="note" id="encoderNote"></p>
+          <div class="hud-frame-label" style="margin-top:10px">GALLERY</div>
+          <div id="galleryStrip" class="gallery-strip"></div>
+          <div class="hud-frame-label" style="margin-top:10px">SESSION</div>
+          <ul id="eventList" class="event-list"></ul>
           <label class="field theme-field">Theme
             <select id="theme">
               <option value="anduril">Lattice / Anduril</option>
@@ -156,6 +185,6 @@
   <div id="status" class="hud-status"></div>
 </div>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=13"></script>
 </body>
 </html>

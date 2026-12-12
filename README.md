@@ -1,104 +1,80 @@
 # Robotic arm servo panel
 
-Flask web UI for a **PCA9685** (I2C address `0x40`) on a Raspberry Pi. The targeting dashboard focuses on **two axes** for now:
+Flask web UI for a **PCA9685** (I2C address `0x40`) on a Raspberry Pi. Targeting dashboard:
 
-- **CH0 Base** — continuous-rotation MG996R (hold ←/→)
-- **CH1 Shoulder** — positional MG90S (tap ↑/↓ in 10° steps, angle readout)
+- **CH0 Base** — continuous-rotation MG996R (hold ←/→, Soft/Norm/Hard slew)
+- **CH1 Shoulder** — positional MG90S (±10°, click-to-aim, soft angle limits)
+- **CH2 Elbow** — positional (same angle API as shoulder)
 
-UI is an Anduril-inspired dark HUD with live CSI camera and optional targeting reticle.
+Lattice-inspired dark HUD with CSI (or USB) camera, reticle, arming gate, and session log.
 
 ## Quick start
 
 ```bash
-sudo apt install -y python3-flask python3-picamera2
+sudo apt install -y python3-flask python3-picamera2 python3-pil
+# Optional USB webcam fallback:
+# sudo apt install -y python3-opencv
 # PCA9685 libs (Pi):
 # pip3 install adafruit-blinka adafruit-circuitpython-pca9685 --break-system-packages
-# Optional JPEG encode helper (usually pulled in with picamera2):
-# sudo apt install -y python3-pil
 
 cd ~/robotic-arm
 python3 servo.py
 ```
 
-Open `http://<pi-ip>:5000` (find the IP with `hostname -I`). Enter the token printed in the console (also stored in `servo_token.txt`), or set `SERVO_TOKEN` in the environment.
+Open `http://<pi-ip>:5000`. Console prints:
 
-If the PCA9685 is unplugged, the UI still starts in **demo mode** and shows a hardware warning.
+- **Operator token** (`servo_token.txt` / `SERVO_TOKEN`) — full control
+- **Viewer token** (`servo_viewer_token.txt` / `SERVO_VIEWER_TOKEN`) — read + live stream only
 
-### Camera (CSI / libcamera)
+### Safety
 
-With a Pi Camera Module connected and `camera_auto_detect=1` in boot config:
+1. Leave **ARMED** off until ready. Drive APIs reject motion while disarmed.
+2. **LOCK base** only latches CR spin; it is **not** arming.
+3. **E-STOP** (or Escape) cuts PWM and disarms.
+4. PCA loss (or optic stream failure while armed) triggers **auto E-STOP**.
 
-1. Unlock the UI with the token.
-2. Open the **Camera** panel → **Start** for a live MJPEG view (~640×480).
-3. **Snap** downloads a JPEG; **Stop** releases the sensor.
+### Camera
 
-The live `<img>` stream authenticates with `?token=` (same token as the API). If `python3-picamera2` is missing or no sensor is found, the panel shows unavailable and servos still work.
+1. Unlock → **CAM ON** for MJPEG (default **LQ** 480×360; toggle **HQ**).
+2. **SNAP** downloads a JPEG and stores it under `snaps/` with an aim mark.
+3. Gallery lives under MORE. CSI is preferred; if busy/missing, USB `/dev/video0` is used.
+4. Video calls on the Pi need **CAM OFF** first (exclusive camera lock).
 
-### Servo spins on startup / won’t stop?
+### Click-to-aim
 
-Continuous-rotation servos treat the **Stop pulse** as “zero speed.” If that value is wrong (older configs used `1600`), the motor spins even when the UI is idle — and E-STOP used to re-apply that same pulse.
+With **ARMED** + **TARGETING**, click the optic: horizontal offset bursts the base; vertical nudges the shoulder. Gains live in `ui.aim_*` (`/api/ui`).
 
-- Boot and **E-STOP** now **cut PWM** (`duty_cycle = 0`).
-- Default Stop is **1500 µs**; **Cut signal when stopped** defaults on.
-- On the Pi, update or remove a stale config, then restart:
+### Shoulder calibration
 
-```bash
-# either delete and let defaults recreate:
-rm ~/robotic-arm/servo_config.json
-# or edit channel 0 "stop" toward 1500 (try 1480–1520 until it doesn’t creep)
-python3 servo.py
-```
+Defaults map **0–180°** across **600–2400 µs** with soft limits **10–170°**. Widen/narrow µs under Calibrate if the horn travel still feels short. Existing `servo_config.json` values are kept until you save new cal.
 
-Then calibrate Stop under each joint until the shaft doesn’t creep; only then turn off “Cut signal” if you prefer a neutral pulse when idle.
+## Power / wiring checklist
+
+- Dedicated **servo PSU** on PCA9685 V+ (do not power big servos from the Pi 5V pin).
+- **Shared GND** between Pi, PCA9685 logic, and servo supply.
+- PCA9685 **OE** tied to GND (or driven low) so outputs are enabled.
+- Confirm I2C: `sudo i2cdetect -y 1` → `40`.
 
 ## Layout
 
 | File | Role |
 |------|------|
-| `servo.py` | Entry point — run this |
-| `config.py` | Joints, presets, sequences, limits, save/load |
-| `hardware.py` | PCA9685 drive, soft speed limit, self-test |
-| `camera.py` | Pi CSI live MJPEG + snapshot (picamera2) |
-| `sequences.py` | Timed motion sequences |
-| `feedback.py` | Optional GPIO limit switches (+ encoder placeholder) |
-| `web.py` | HTTP API + page route |
-| `templates/` `static/` | UI, PWA manifest/service worker |
+| `servo.py` | Entry point |
+| `config.py` | Joints, presets, UI prefs, tokens |
+| `hardware.py` | PCA9685, arming, slew, watchdog |
+| `camera.py` | CSI/USB MJPEG, snap gallery |
+| `session_log.py` | `servo_session.jsonl` events |
+| `web.py` | HTTP API + auth roles |
+| `templates/` `static/` | HUD UI |
 
 ## Controls
 
-- **Hold** a direction to move; release to stop (heartbeat auto-stops after 0.6s if the phone locks).
-- **Lock motion**: tap once to run, tap again to stop (latched; no heartbeat timeout).
-- **E-STOP** cuts PWM on all channels (works with the API token alone).
-- **Presets** (`home`, `reach`, `fold`, or save your own): store/apply pulse calibrations.
-- **Sequences**: run the built-in `demo` wave or add JSON sequences in `servo_config.json`.
-- **Reverse** per joint, **rename** joints, **max speed offset** (soft cap from Stop).
-- **Self-test**: brief twitch on each channel (needs connected board).
-- **Camera**: Start/Stop live CSI view + Snap JPEG (needs `python3-picamera2`).
-- **Theme**: system / light / dark. Installable as a PWA from the browser.
-
-## Wiring check
-
-```bash
-sudo raspi-config   # enable I2C
-sudo i2cdetect -y 1 # expect "40"
-```
-
-PCA9685: SDA/SCL/GND + logic power; servo power on the board’s V+ rail (do not starve the Pi).
-
-## Limit switches (optional)
-
-In `servo_config.json` (or later via API):
-
-```json
-"limits": {
-  "enabled": true,
-  "active_high": false,
-  "pins": { "0": 17, "1": null, "2": null, "3": null, "4": null }
-}
-```
-
-Uses BCM pin numbers via `RPi.GPIO` when available. An active switch force-stops that channel. **Encoders** are reserved for a later true position-hold upgrade; the UI shows that placeholder.
+- **ARMED** — permission to move
+- **Hold** L/R or gamepad stick — base CR; Soft/Norm/Hard changes offset scale
+- **U/D** — shoulder; **Q/A** — elbow
+- **HOME** / **PARK** — positional-aware presets (PARK disarms)
+- **Session** list — recent operator events
 
 ## Security note
 
-The server binds `0.0.0.0:5000` with a shared token — fine on a trusted LAN, not for the public internet.
+Binds `0.0.0.0:5000` with shared tokens — trusted LAN only, not the public internet.

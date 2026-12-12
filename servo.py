@@ -13,7 +13,15 @@ import camera
 import feedback
 import hardware as hw
 import sequences
-from config import CHANNELS, TOKEN_FILE, load_config, load_or_create_token
+from config import (
+    CHANNELS,
+    TOKEN_FILE,
+    VIEWER_TOKEN_FILE,
+    ensure_snaps_dir,
+    load_config,
+    load_or_create_token,
+    load_or_create_viewer_token,
+)
 from web import app, set_api_token
 
 
@@ -26,19 +34,31 @@ def main():
     cfg = load_config()
     hw.set_config(cfg)
     feedback.set_config(cfg)
+    ensure_snaps_dir()
     token = load_or_create_token()
-    set_api_token(token)
+    viewer = load_or_create_viewer_token()
+    set_api_token(token, viewer)
 
     ok = hw.init_hardware()
     with hw.lock:
         # Cut PWM immediately — do not apply an uncalibrated Stop pulse on boot.
         hw.silence_all()
+        hw.set_armed(False, stop_motion=False)
     hw.start_watchdog()
     feedback.start(on_limit)
 
-    print("Servo token:", token)
+    # Apply preferred camera quality without opening the sensor yet.
+    try:
+        camera.set_quality((cfg.get("ui") or {}).get("cam_quality") or "lq")
+    except Exception:
+        pass
+
+    print("Operator token:", token)
+    print("Viewer token:  ", viewer)
     if not os.environ.get("SERVO_TOKEN"):
         print("Token file:", TOKEN_FILE)
+    if not os.environ.get("SERVO_VIEWER_TOKEN"):
+        print("Viewer file:", VIEWER_TOKEN_FILE)
     labels = cfg.get("labels") or {}
     print("Joints:", ", ".join(f"{ch}:{labels.get(str(ch), ch)}" for ch in CHANNELS))
     if ok:
