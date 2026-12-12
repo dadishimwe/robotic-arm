@@ -9,6 +9,7 @@ See README.md for wiring, token auth, presets, sequences, and limit switches.
 """
 import os
 
+import camera
 import feedback
 import hardware as hw
 import sequences
@@ -47,10 +48,17 @@ def main():
         print("  ", hw.hardware["error"])
     print("Open http://<pi-ip>:5000 and enter the token once.")
 
+    cam = camera.status()
+    if cam.get("available"):
+        print(f"Camera ready ({cam['size'][0]}x{cam['size'][1]}) — start from the UI")
+    else:
+        print("Camera unavailable:", cam.get("error") or "unknown")
+
     try:
         app.run(host="0.0.0.0", port=5000, threaded=True, debug=False)
     finally:
         sequences.stop()
+        camera.stop()
         feedback.shutdown()
         hw.shutdown()
 

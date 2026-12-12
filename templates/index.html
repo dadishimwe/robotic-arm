@@ -49,6 +49,24 @@
 
     <div id="statusStrip" class="status-strip" aria-live="polite"></div>
 
+    <section class="panel camera-panel" id="cameraPanel" aria-label="Camera">
+      <div class="camera-head">
+        <div>
+          <h3>Camera</h3>
+          <p class="note" id="cameraNote">Pi CSI live view (Start to open the sensor).</p>
+        </div>
+        <div class="inline-actions camera-actions">
+          <button class="ghost" id="cameraStart" type="button">Start</button>
+          <button class="ghost" id="cameraStop" type="button" disabled>Stop</button>
+          <button class="ghost" id="cameraSnap" type="button" disabled>Snap</button>
+        </div>
+      </div>
+      <div class="camera-viewport">
+        <img id="cameraFeed" alt="Live camera feed" hidden>
+        <div id="cameraPlaceholder" class="camera-placeholder">Feed stopped</div>
+      </div>
+    </section>
+
     <section class="panel tools">
       <div class="tools-grid">
         <div>

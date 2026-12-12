@@ -1,8 +1,9 @@
 """Flask routes for the arm control panel."""
 import secrets
 
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
+import camera
 import feedback
 import hardware as hw
 import sequences
@@ -42,6 +43,7 @@ def public_state():
     motion = hw.motion_snapshot()
     return {
         "hardware": hw.hardware_payload(),
+        "camera": camera.status(),
         "sequence": sequences.status_payload(),
         "feedback": feedback.status_payload(),
         **motion,
@@ -277,3 +279,59 @@ def api_selftest():
     sequences.stop()
     ok, error, results = hw.self_test()
     return jsonify(ok=ok, error=error, results=results, **public_state()), (200 if ok else 409)
+
+
+@app.get("/api/camera/status")
+def api_camera_status():
+    return jsonify(ok=True, camera=camera.status(), **public_state())
+
+
+@app.post("/api/camera/start")
+def api_camera_start():
+    ok, error = camera.start()
+    body = {"ok": ok, "camera": camera.status(), **public_state()}
+    if not ok:
+        body["error"] = error or "Camera start failed"
+        return jsonify(body), 409
+    return jsonify(body)
+
+
+@app.post("/api/camera/stop")
+def api_camera_stop():
+    camera.stop()
+    return jsonify(ok=True, camera=camera.status(), **public_state())
+
+
+@app.get("/api/camera/stream")
+def api_camera_stream():
+    """Live MJPEG. Auth via ?token= (browser <img> cannot send headers)."""
+    st = camera.status()
+    if not st.get("available"):
+        return jsonify(error=st.get("error") or "Camera unavailable"), 503
+    ok, error = camera.start()
+    if not ok:
+        return jsonify(error=error or "Camera start failed"), 503
+    return Response(
+        camera.mjpeg_generator(),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/camera/snapshot")
+def api_camera_snapshot():
+    data, error = camera.snapshot_jpeg()
+    if not data:
+        return jsonify(error=error or "Snapshot failed"), 503
+    return Response(
+        data,
+        mimetype="image/jpeg",
+        headers={
+            "Content-Disposition": "inline; filename=arm-snapshot.jpg",
+            "Cache-Control": "no-store",
+        },
+    )

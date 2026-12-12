@@ -57,7 +57,7 @@ async function api(url, options) {
     showGate('Wrong or missing token.');
     throw new Error('unauthorized');
   }
-if (data.hardware || data.running) applyState(data);
+if (data.hardware || data.running || data.camera) applyState(data);
   if (!r.ok) {
     const err = new Error(data.error || 'request failed');
     err.status = r.status;
@@ -123,6 +123,13 @@ function renderStatusStrip() {
   const parts = [];
   parts.push('<span class="pill ' + (state.hardware.connected ? 'on' : 'warn') + '">'
     + (state.hardware.connected ? 'Board OK' : 'Demo mode') + '</span>');
+  if (state.camera) {
+    let camCls = 'pill';
+    let camText = 'Cam off';
+    if (!state.camera.available) { camCls += ' warn'; camText = 'Cam N/A'; }
+    else if (state.camera.streaming) { camCls += ' on'; camText = 'Cam live'; }
+    parts.push('<span class="' + camCls + '">' + camText + '</span>');
+  }
   if (state.sequence && state.sequence.running) {
     parts.push('<span class="pill on">Sequence: ' + (state.sequence.label || state.sequence.name) + '</span>');
   }
@@ -392,11 +399,79 @@ function buildJoints() {
   });
 }
 
+function cameraStreamUrl() {
+  return '/api/camera/stream?token=' + encodeURIComponent(token) + '&t=' + Date.now();
+}
+
+function renderCamera(cam) {
+  const panel = document.getElementById('cameraPanel');
+  const note = document.getElementById('cameraNote');
+  const startBtn = document.getElementById('cameraStart');
+  const stopBtn = document.getElementById('cameraStop');
+  const snapBtn = document.getElementById('cameraSnap');
+  const placeholder = document.getElementById('cameraPlaceholder');
+  if (!panel || !cam) return;
+
+  const available = !!cam.available;
+  panel.classList.toggle('is-unavailable', !available);
+
+  if (!available) {
+    if (note) {
+      note.textContent = cam.error
+        || 'No camera — install python3-picamera2 and check the CSI ribbon.';
+    }
+    if (startBtn) startBtn.disabled = true;
+    if (stopBtn) stopBtn.disabled = true;
+    if (snapBtn) snapBtn.disabled = true;
+    const feed = document.getElementById('cameraFeed');
+    if (feed) {
+      feed.removeAttribute('src');
+      feed.hidden = true;
+    }
+    if (placeholder) {
+      placeholder.hidden = false;
+      placeholder.textContent = 'Camera unavailable';
+    }
+    return;
+  }
+
+  const size = (cam.size && cam.size.join('×')) || '640×480';
+  if (note) {
+    note.textContent = cam.streaming
+      ? ('Live ' + size + ' @ ~' + (cam.fps || 12) + ' fps')
+      : ('Ready ' + size + ' — press Start for live view');
+  }
+  if (snapBtn) snapBtn.disabled = false;
+
+  const feed = document.getElementById('cameraFeed');
+  if (cam.streaming) {
+    if (startBtn) startBtn.disabled = true;
+    if (stopBtn) stopBtn.disabled = false;
+    if (feed && (!feed.src || feed.hidden)) {
+      feed.hidden = false;
+      if (placeholder) placeholder.hidden = true;
+      feed.src = cameraStreamUrl();
+    }
+  } else {
+    if (startBtn) startBtn.disabled = false;
+    if (stopBtn) stopBtn.disabled = true;
+    if (feed && feed.src) {
+      feed.removeAttribute('src');
+      feed.hidden = true;
+    }
+    if (placeholder) {
+      placeholder.hidden = false;
+      placeholder.textContent = 'Feed stopped';
+    }
+  }
+}
+
 function applyState(data) {
   const prevChannels = state && JSON.stringify(state.config && state.config.channels);
   state = Object.assign({}, state || {}, data);
   if (data.config) state.config = data.config;
   renderHardware(state.hardware);
+  renderCamera(state.camera);
   renderStatusStrip();
   renderTools();
 
@@ -503,6 +578,74 @@ document.getElementById('selfTest').addEventListener('click', async () => {
     setStatus(data.ok ? 'Self-test finished.' : (data.error || 'Self-test failed'));
   } catch (err) {
     setStatus(err.message || 'Self-test failed');
+  }
+});
+
+document.getElementById('cameraStart').addEventListener('click', async () => {
+  setStatus('Starting camera…');
+  try {
+    const data = await api('/api/camera/start', { method: 'POST', body: {} });
+    const feed = document.getElementById('cameraFeed');
+    const placeholder = document.getElementById('cameraPlaceholder');
+    if (feed) {
+      feed.hidden = false;
+      feed.src = cameraStreamUrl();
+    }
+    if (placeholder) placeholder.hidden = true;
+    setStatus(data.ok ? 'Camera live.' : (data.error || 'Camera start failed'));
+  } catch (err) {
+    setStatus(err.message || 'Camera start failed');
+  }
+});
+
+document.getElementById('cameraStop').addEventListener('click', async () => {
+  try {
+    await api('/api/camera/stop', { method: 'POST', body: {} });
+    const feed = document.getElementById('cameraFeed');
+    if (feed) {
+      feed.removeAttribute('src');
+      feed.hidden = true;
+    }
+    const placeholder = document.getElementById('cameraPlaceholder');
+    if (placeholder) {
+      placeholder.hidden = false;
+      placeholder.textContent = 'Feed stopped';
+    }
+    setStatus('Camera stopped.');
+  } catch (err) {
+    setStatus(err.message || 'Camera stop failed');
+  }
+});
+
+document.getElementById('cameraSnap').addEventListener('click', async () => {
+  setStatus('Capturing snapshot…');
+  try {
+    const r = await fetch('/api/camera/snapshot?token=' + encodeURIComponent(token), {
+      headers: { 'X-Servo-Token': token },
+    });
+    if (r.status === 401) {
+      sessionStorage.removeItem(TOKEN_KEY);
+      token = '';
+      showGate('Wrong or missing token.');
+      return;
+    }
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      throw new Error(data.error || 'Snapshot failed');
+    }
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    a.href = url;
+    a.download = 'arm-snap-' + stamp + '.jpg';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setStatus('Snapshot saved.');
+  } catch (err) {
+    setStatus(err.message || 'Snapshot failed');
   }
 });
 
