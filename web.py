@@ -124,10 +124,16 @@ def service_worker():
     return send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
 
 
+def _touch():
+    if auth_role() == "operator":
+        hw.touch_activity()
+
+
 @app.post("/api/hello")
 def api_hello():
     session_log.log("auth", role=auth_role() or "unknown")
     with hw.lock:
+        _touch()
         hw.probe_still_connected()
         return jsonify(ok=True, **public_state())
 
@@ -164,6 +170,7 @@ def api_arm():
         want = bool(data.get("armed"))
         with hw.lock:
             hw.set_armed(want, stop_motion=not want)
+            hw.touch_activity()
             session_log.log("armed" if want else "disarmed", role="operator")
             return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
@@ -193,6 +200,7 @@ def api_set_config():
     try:
         data = parse_json()
         with hw.lock:
+            hw.touch_activity()
             if "cut_signal" in data:
                 hw.cfg["cut_signal"] = bool(data["cut_signal"])
                 for c in CHANNELS:
@@ -307,6 +315,7 @@ def api_run():
             if (feedback.status_payload()["limits"]["triggered"] or {}).get(str(ch)):
                 hw.release(ch)
                 return jsonify(error="limit switch active", **public_state()), 409
+            hw.touch_activity()
             hw.run_channel(ch, direction, use_latch)
             session_log.log("run", ch=ch, dir=direction, latch=use_latch)
         return jsonify(ok=True, **public_state())
@@ -332,6 +341,7 @@ def api_position():
                 return gate
             if channel_mode(hw.cfg["channels"][str(ch)]) != "positional":
                 raise ValueError("channel is not positional")
+            hw.touch_activity()
             if "delta" in data:
                 angle, us = hw.nudge_angle(ch, int(data["delta"]), persist=True)
             elif "angle" in data:
@@ -370,6 +380,7 @@ def api_aim():
             shoulder_gain = int(ui.get("aim_shoulder_deg", 12))
             moved = {"base": None, "shoulder_delta": 0}
 
+            hw.touch_activity()
             if abs(dx) >= dead:
                 direction = "forth" if dx > 0 else "back"
                 ms = max(40, min(400, int(round(base_ms * abs(dx)))))
@@ -439,11 +450,13 @@ def api_ui():
             for key, lo, hi in (
                 ("aim_base_ms", 40, 400),
                 ("aim_shoulder_deg", 1, 30),
+                ("idle_disarm_min", 1, 240),
             ):
                 if key in data:
                     ui[key] = max(lo, min(hi, int(data[key])))
             if "aim_deadzone" in data:
                 ui["aim_deadzone"] = max(0.0, min(0.4, float(data["aim_deadzone"])))
+            hw.touch_activity()
             save_config(hw.cfg)
         return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
@@ -452,13 +465,14 @@ def api_ui():
 
 @app.post("/api/stop")
 def api_stop():
-    # E-STOP / stop allowed for operator; viewers cannot drive but also cannot estop? Plan: E-STOP always allowed for operator. Viewer shouldn't estop others' session necessarily - keep operator-only for stop too, but estop is critical - allow operator only.
+    # E-STOP / stop: operator only (trusted Twingate / LAN).
     denied = require_token("operator")
     if denied:
         return denied
     try:
         data = parse_json()
         with hw.lock:
+            hw.touch_activity()
             if data.get("all") or data.get("estop"):
                 sequences.stop()
                 hw.stop_all(force_cut=True)
@@ -524,6 +538,7 @@ def api_preset_apply(name):
         gate = _deny_if_not_armed()
         if gate:
             return gate
+        hw.touch_activity()
         preset = (hw.cfg.get("presets") or {}).get(name)
         if not preset:
             return jsonify(error="unknown preset"), 404

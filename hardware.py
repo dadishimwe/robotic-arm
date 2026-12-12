@@ -24,6 +24,8 @@ last_beat = {ch: 0.0 for ch in CHANNELS}
 was_connected = False
 armed = False
 last_auto_estop_reason = None
+last_operator_activity = time.monotonic()
+last_idle_disarm_reason = None
 
 pca = None
 cfg = None
@@ -66,10 +68,17 @@ def is_armed():
     return bool(armed)
 
 
+def touch_activity():
+    """Mark operator activity (resets idle-disarm timer)."""
+    global last_operator_activity
+    last_operator_activity = time.monotonic()
+
+
 def set_armed(value, stop_motion=True):
     """Arming gate: off by default. Disarm stops motion and cuts PWM."""
     global armed
     armed = bool(value)
+    touch_activity()
     if not armed and stop_motion:
         stop_all(force_cut=True)
     return armed
@@ -78,6 +87,33 @@ def set_armed(value, stop_motion=True):
 def require_armed():
     if not armed:
         raise PermissionError("not armed")
+
+
+def idle_disarm_minutes():
+    try:
+        return max(1, min(240, int((cfg or {}).get("ui", {}).get("idle_disarm_min", 10))))
+    except (TypeError, ValueError):
+        return 10
+
+
+def maybe_idle_disarm(now=None):
+    """If ARMED and idle too long, cut PWM and disarm. Caller should hold lock."""
+    global last_idle_disarm_reason
+    if not armed:
+        return False
+    now = time.monotonic() if now is None else now
+    limit_s = idle_disarm_minutes() * 60.0
+    if now - last_operator_activity < limit_s:
+        return False
+    last_idle_disarm_reason = f"idle>{idle_disarm_minutes()}m"
+    set_armed(False, stop_motion=True)
+    try:
+        import session_log
+
+        session_log.log("idle_disarm", minutes=idle_disarm_minutes())
+    except Exception:
+        pass
+    return True
 
 
 def auto_estop(reason="pca_lost"):
@@ -296,6 +332,11 @@ def self_test(dwell_s=0.25):
 def motion_snapshot():
     any_latched = any(latched[ch] for ch in CHANNELS)
     any_running = any(running[ch] for ch in CHANNELS)
+    idle_min = idle_disarm_minutes()
+    idle_left = None
+    if armed:
+        elapsed = time.monotonic() - last_operator_activity
+        idle_left = max(0, int(idle_min * 60 - elapsed))
     return {
         "running": {str(ch): running[ch] for ch in CHANNELS},
         "latched": {str(ch): latched[ch] for ch in CHANNELS},
@@ -303,6 +344,9 @@ def motion_snapshot():
         "any_running": any_running,
         "armed": bool(armed),
         "auto_estop_reason": last_auto_estop_reason,
+        "idle_disarm_reason": last_idle_disarm_reason,
+        "idle_disarm_min": idle_min,
+        "idle_disarm_in_s": idle_left,
     }
 
 
@@ -324,6 +368,7 @@ def watchdog():
             for ch in CHANNELS:
                 if running[ch] and not latched[ch] and now - last_beat[ch] > HEARTBEAT_TIMEOUT:
                     release(ch)
+            maybe_idle_disarm(now)
 
 
 def start_watchdog():

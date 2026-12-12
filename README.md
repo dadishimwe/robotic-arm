@@ -35,10 +35,30 @@ Open `http://<pi-ip>:5000`. Console prints:
 
 ### Camera
 
-1. Unlock → **CAM ON** for MJPEG (default **LQ** 480×360; toggle **HQ**).
+1. Unlock → **CAM ON** for MJPEG; pick **RES** (LQ 640×480 / HQ 720p / UHD 1080p).
 2. **SNAP** downloads a JPEG and stores it under `snaps/` with an aim mark.
 3. Gallery lives under MORE. CSI is preferred; if busy/missing, USB `/dev/video0` is used.
-4. Video calls on the Pi need **CAM OFF** first (exclusive camera lock).
+4. Video calls on the Pi need **CAM OFF** first (exclusive camera lock). Leave CAM OFF when idle for days.
+
+### Always-on (AC + Twingate)
+
+For multi-day remote use: keep Pi and PCA **V+** on **AC/SMPS**, reach the HUD over **Twingate** (do **not** port-forward `:5000`).
+
+1. Reserve a stable LAN IP for the Pi.
+2. Twingate Resource → that IP, port **5000** (or the Pi host).
+3. Install the systemd unit so the app returns after reboot:
+
+```bash
+cd ~/robotic-arm
+sudo cp deploy/arm-control.service /etc/systemd/system/
+# Edit User=/WorkingDirectory=/ExecStart= if your home path differs
+sudo systemctl daemon-reload
+sudo systemctl enable --now arm-control
+sudo systemctl status arm-control
+```
+
+4. After a power blip: UI comes back via systemd; confirm SMPS → PCA **V+** before **ARMED**.
+5. Idle safety: if left **ARMED** with no operator activity, the server **auto-disarms** after `ui.idle_disarm_min` minutes (default **10**).
 
 ### Click-to-aim
 
@@ -63,8 +83,9 @@ Defaults map **0–180°** across **600–2400 µs** with soft limits **10–170
 | `config.py` | Joints, presets, UI prefs, tokens |
 | `hardware.py` | PCA9685, arming, slew, watchdog |
 | `camera.py` | CSI/USB MJPEG, snap gallery |
-| `session_log.py` | `servo_session.jsonl` events |
+| `session_log.py` | `servo_session.jsonl` events (auto-trim ~2 MB) |
 | `web.py` | HTTP API + auth roles |
+| `deploy/arm-control.service` | systemd unit for always-on |
 | `templates/` `static/` | HUD UI |
 
 ## Controls
@@ -77,4 +98,4 @@ Defaults map **0–180°** across **600–2400 µs** with soft limits **10–170
 
 ## Security note
 
-Binds `0.0.0.0:5000` with shared tokens — trusted LAN only, not the public internet.
+Binds `0.0.0.0:5000` with shared tokens — fine on a trusted LAN or via **Twingate**, not for the raw public internet.

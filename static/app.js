@@ -26,6 +26,7 @@ let baseHoldTimer = null;
 let baseHoldDir = null;
 let camErrorStreak = 0;
 let lastAutoEstop = null;
+let lastIdleDisarm = null;
 const keysDown = new Set();
 const gamepadPrev = {};
 
@@ -245,6 +246,11 @@ function renderStatusStrip() {
   const parts = [];
   parts.push('<span class="pill ' + (state.armed ? 'danger' : '') + '">'
     + (state.armed ? 'ARMED' : 'SAFE') + '</span>');
+  if (state.armed && state.idle_disarm_in_s != null) {
+    const m = Math.floor(state.idle_disarm_in_s / 60);
+    const s = state.idle_disarm_in_s % 60;
+    parts.push('<span class="pill warn">IDLE ' + m + ':' + String(s).padStart(2, '0') + '</span>');
+  }
   parts.push('<span class="pill ' + (state.hardware && state.hardware.connected ? 'on' : 'warn') + '">'
     + (state.hardware && state.hardware.connected ? 'BOARD OK' : 'DEMO') + '</span>');
   if (role === 'viewer') parts.push('<span class="pill warn">VIEWER</span>');
@@ -278,6 +284,12 @@ function renderStatusStrip() {
   if (state.auto_estop_reason && state.auto_estop_reason !== lastAutoEstop) {
     lastAutoEstop = state.auto_estop_reason;
     setStatus('Auto E-STOP: ' + state.auto_estop_reason);
+  }
+  if (state.idle_disarm_reason && state.idle_disarm_reason !== lastIdleDisarm) {
+    lastIdleDisarm = state.idle_disarm_reason;
+    setStatus('Idle auto-disarm: ' + state.idle_disarm_reason + ' — re-enable ARMED to drive');
+    const armedEl = document.getElementById('armedToggle');
+    if (armedEl) armedEl.checked = false;
   }
 }
 
@@ -422,6 +434,14 @@ function renderTools() {
   if (maxOffset && document.activeElement !== maxOffset) {
     maxOffset.value = state.config.max_offset_us || 400;
     maxOffset.disabled = !isOperator();
+  }
+  const idleIn = document.getElementById('idleDisarmMin');
+  if (idleIn && document.activeElement !== idleIn) {
+    const v = (state.config.ui && state.config.ui.idle_disarm_min != null)
+      ? state.config.ui.idle_disarm_min
+      : (state.idle_disarm_min != null ? state.idle_disarm_min : 10);
+    idleIn.value = v;
+    idleIn.disabled = !isOperator();
   }
   const cut = document.getElementById('cut');
   if (cut) {
@@ -719,6 +739,9 @@ document.getElementById('presetSave').addEventListener('click', async () => {
 document.getElementById('sequenceStop').addEventListener('click', () => post('/api/sequences/stop', {}));
 document.getElementById('maxOffset').addEventListener('change', (e) => {
   post('/api/config', { max_offset_us: parseInt(e.target.value, 10) });
+});
+document.getElementById('idleDisarmMin').addEventListener('change', (e) => {
+  post('/api/ui', { idle_disarm_min: parseInt(e.target.value, 10) });
 });
 document.getElementById('selfTest').addEventListener('click', async () => {
   if (!ensureArmedOrToast()) return;

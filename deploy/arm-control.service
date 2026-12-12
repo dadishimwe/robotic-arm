@@ -1,0 +1,23 @@
+[Unit]
+Description=Robotic arm control panel (Flask + PCA9685)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dadishimwe
+Group=dadishimwe
+WorkingDirectory=/home/dadishimwe/robotic-arm
+ExecStart=/usr/bin/python3 /home/dadishimwe/robotic-arm/servo.py
+Restart=always
+RestartSec=3
+# Keep tokens in servo_token.txt / servo_viewer_token.txt by default.
+# Optional override:
+# Environment=SERVO_TOKEN=changeme
+# Environment=SERVO_VIEWER_TOKEN=changeme
+
+# Picamera2 / GPIO often need the user in video/i2c groups (already typical on Pi).
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

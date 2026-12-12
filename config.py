@@ -134,6 +134,7 @@ def default_config():
             "aim_base_ms": 160,
             "aim_shoulder_deg": 12,
             "aim_deadzone": 0.05,
+            "idle_disarm_min": 10,
         },
     }
 
@@ -271,6 +272,7 @@ def merge_saved(saved):
         for key, lo, hi, default in (
             ("aim_base_ms", 40, 400, 160),
             ("aim_shoulder_deg", 1, 30, 12),
+            ("idle_disarm_min", 1, 240, 10),
         ):
             raw = ui.get(key, loaded["ui"].get(key, default))
             try:

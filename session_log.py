@@ -11,17 +11,51 @@ from config import BASE_DIR
 
 LOG_FILE = os.path.join(BASE_DIR, "servo_session.jsonl")
 MAX_RECENT = 50
+MAX_FILE_BYTES = 2 * 1024 * 1024  # ~2 MB
+TRIM_KEEP_LINES = 500
 _lock = threading.Lock()
 _recent = deque(maxlen=MAX_RECENT)
+_ops_since_trim = 0
+
+
+def _trim_file_if_needed_unlocked() -> None:
+    """If the log grows past MAX_FILE_BYTES, keep the last TRIM_KEEP_LINES."""
+    try:
+        size = os.path.getsize(LOG_FILE)
+    except OSError:
+        return
+    if size <= MAX_FILE_BYTES:
+        return
+    try:
+        with open(LOG_FILE, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        keep = lines[-TRIM_KEEP_LINES:]
+        tmp = LOG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, LOG_FILE)
+    except OSError:
+        try:
+            os.unlink(LOG_FILE + ".tmp")
+        except OSError:
+            pass
 
 
 def _append(event: dict) -> None:
+    global _ops_since_trim
     line = json.dumps(event, separators=(",", ":"))
     with _lock:
         _recent.append(event)
         try:
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
+            _ops_since_trim += 1
+            # Check size every ~25 writes to avoid stat storm.
+            if _ops_since_trim >= 25:
+                _ops_since_trim = 0
+                _trim_file_if_needed_unlocked()
         except OSError:
             pass
 
