@@ -28,7 +28,9 @@ const keysDown = new Set();
 function setStatus(msg) { statusEl.textContent = msg || ''; }
 
 function applyTheme(theme) {
-  const value = theme || 'anduril';
+  let value = theme || 'anduril';
+  // Product HUD is Lattice/Anduril-dark; migrate legacy prefs that caused light boxed UI.
+  if (value === 'system' || value === 'light' || value === 'dark') value = 'anduril';
   document.documentElement.dataset.theme = value;
   localStorage.setItem(THEME_KEY, value);
   const sel = document.getElementById('theme');
@@ -553,6 +555,8 @@ window.addEventListener('blur', () => {
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'anduril');
 setTargeting(targetingOn, false);
+document.documentElement.style.background = '#070b10';
+document.body.style.backgroundColor = '#070b10';
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

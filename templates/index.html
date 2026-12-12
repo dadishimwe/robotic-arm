@@ -7,22 +7,39 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Arm Control">
 <title>Arm Control</title>
+<script>
+(function () {
+  try {
+    var k = 'servo_theme';
+    var t = localStorage.getItem(k);
+    if (!t || t === 'system' || t === 'light' || t === 'dark') {
+      t = 'anduril';
+      localStorage.setItem(k, t);
+    }
+    document.documentElement.setAttribute('data-theme', t);
+  } catch (e) {
+    document.documentElement.setAttribute('data-theme', 'anduril');
+  }
+})();
+</script>
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icon.svg">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/app.css?v=12">
 </head>
 <body>
 <div class="shell hud-shell">
-  <div id="gate" class="open panel gate-panel">
-    <div class="hud-frame-label">SECURE ACCESS</div>
-    <h1>ARM CONTROL</h1>
-    <p class="sub">Enter operator token from Pi console or servo_token.txt.</p>
-    <div class="gate-row">
-      <label class="field">TOKEN
-        <input type="password" id="token" autocomplete="current-password">
-      </label>
-      <button id="unlock" type="button">AUTHENTICATE</button>
+  <div id="gate" class="open">
+    <div class="panel gate-panel">
+      <div class="hud-frame-label">SECURE ACCESS</div>
+      <h1>ARM CONTROL</h1>
+      <p class="sub">Enter operator token from Pi console or servo_token.txt.</p>
+      <div class="gate-row">
+        <label class="field">TOKEN
+          <input type="password" id="token" autocomplete="current-password">
+        </label>
+        <button id="unlock" type="button">AUTHENTICATE</button>
+      </div>
     </div>
   </div>
 
@@ -127,10 +144,7 @@
           <p class="note" id="encoderNote"></p>
           <label class="field theme-field">Theme
             <select id="theme">
-              <option value="anduril">Anduril</option>
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
+              <option value="anduril">Lattice / Anduril</option>
             </select>
           </label>
         </details>
