@@ -8,8 +8,12 @@ from config import (
     MIN_US,
     MAX_US,
     PCA_ADDRESS,
+    angle_to_us,
+    channel_mode,
+    clamp_angle,
     clamp_drive_pulse,
     effective_direction,
+    save_config,
 )
 
 lock = threading.Lock()
@@ -138,16 +142,45 @@ def drive_direction(ch, direction):
     drive_pulse(ch, pulse_key)
 
 
+def set_angle(ch, angle, persist=True):
+    """Drive a positional channel to an absolute angle (degrees)."""
+    if ch not in CHANNELS:
+        raise ValueError("bad channel")
+    ch_cfg = cfg["channels"][str(ch)]
+    if channel_mode(ch_cfg) != "positional":
+        raise ValueError("channel is not positional")
+    angle = clamp_angle(ch_cfg, angle)
+    us = angle_to_us(ch_cfg, angle)
+    ch_cfg["angle"] = angle
+    set_us(ch, us)
+    if persist:
+        save_config(cfg)
+    return angle, us
+
+
+def nudge_angle(ch, delta, persist=True):
+    """Nudge a positional channel by delta degrees."""
+    ch_cfg = cfg["channels"][str(ch)]
+    if channel_mode(ch_cfg) != "positional":
+        raise ValueError("channel is not positional")
+    current = int(ch_cfg.get("angle", 90))
+    return set_angle(ch, current + int(delta), persist=persist)
+
+
 def release(ch, force_cut=False):
     """Stop the servo. Call with the lock held.
 
     force_cut: always drop PWM (used for startup / E-STOP). A wrong Stop pulse
-    otherwise keeps continuous-rotation servos spinning.
+    otherwise keeps continuous-rotation servos spinning. Positional joints re-hold
+    their last angle unless cut.
     """
     running[ch] = None
     latched[ch] = False
+    ch_cfg = cfg["channels"][str(ch)]
     if force_cut or cfg["cut_signal"]:
         cut_channel(ch)
+    elif channel_mode(ch_cfg) == "positional":
+        set_us(ch, angle_to_us(ch_cfg, ch_cfg.get("angle", 90)))
     else:
         drive_pulse(ch, "stop")
 
@@ -164,6 +197,9 @@ def silence_all():
 
 
 def run_channel(ch, direction, use_latch):
+    ch_cfg = cfg["channels"][str(ch)]
+    if channel_mode(ch_cfg) == "positional":
+        raise ValueError("use /api/position for positional channels")
     running[ch] = direction
     latched[ch] = use_latch
     last_beat[ch] = time.monotonic()
@@ -171,20 +207,34 @@ def run_channel(ch, direction, use_latch):
 
 
 def self_test(dwell_s=0.25):
-    """Brief twitch each joint. Runs outside the lock between moves."""
+    """Brief twitch each continuous joint; nudge positional ±step."""
     results = []
     if pca is None:
         return False, "No PCA9685 connected", results
 
     for ch in CHANNELS:
-        with lock:
-            run_channel(ch, "forth", True)
-        time.sleep(dwell_s)
-        with lock:
-            run_channel(ch, "back", True)
-        time.sleep(dwell_s)
-        with lock:
-            release(ch)
+        ch_cfg = cfg["channels"][str(ch)]
+        try:
+            if channel_mode(ch_cfg) == "positional":
+                step = int(ch_cfg.get("angle_step", 10))
+                with lock:
+                    nudge_angle(ch, step, persist=False)
+                time.sleep(dwell_s)
+                with lock:
+                    nudge_angle(ch, -step, persist=True)
+                time.sleep(dwell_s)
+            else:
+                with lock:
+                    run_channel(ch, "forth", True)
+                time.sleep(dwell_s)
+                with lock:
+                    run_channel(ch, "back", True)
+                time.sleep(dwell_s)
+                with lock:
+                    release(ch)
+        except Exception as exc:
+            results.append({"ch": ch, "ok": False, "error": str(exc)})
+            return False, str(exc), results
         results.append({"ch": ch, "ok": hardware["connected"]})
         if not hardware["connected"]:
             return False, hardware["error"], results

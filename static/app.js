@@ -3,6 +3,9 @@ const STATUS_INTERVAL = 1000;
 const TOKEN_KEY = 'servo_token';
 const LATCH_KEY = 'servo_latch';
 const THEME_KEY = 'servo_theme';
+const TARGET_KEY = 'arm_targeting';
+const BASE_CH = 0;
+const SHOULDER_CH = 1;
 
 const statusEl = document.getElementById('status');
 const gateEl = document.getElementById('gate');
@@ -14,15 +17,18 @@ const statusStrip = document.getElementById('statusStrip');
 
 let token = sessionStorage.getItem(TOKEN_KEY) || '';
 let latchMode = sessionStorage.getItem(LATCH_KEY) === '1';
+let targetingOn = localStorage.getItem(TARGET_KEY) !== '0';
 let state = null;
 const active = {};
 let statusTimer = null;
-let building = false;
+let baseHoldTimer = null;
+let baseHoldDir = null;
+const keysDown = new Set();
 
 function setStatus(msg) { statusEl.textContent = msg || ''; }
 
 function applyTheme(theme) {
-  const value = theme || 'system';
+  const value = theme || 'anduril';
   document.documentElement.dataset.theme = value;
   localStorage.setItem(THEME_KEY, value);
   const sel = document.getElementById('theme');
@@ -31,16 +37,15 @@ function applyTheme(theme) {
 
 function updateModeHint() {
   modeHint.textContent = latchMode
-    ? 'Lock on · tap a direction to run, tap again to stop'
-    : 'Hold to move · release to stop';
+    ? 'LOCK · tap L/R to spin base · U/D ±10°'
+    : 'Hold ← → base · tap ↑ ↓ ±10° shoulder · Space stops base';
 }
 
 function headers(extra) {
-  const h = {
+  return Object.assign({
     'Content-Type': 'application/json',
     'X-Servo-Token': token,
-  };
-  return Object.assign(h, extra || {});
+  }, extra || {});
 }
 
 async function api(url, options) {
@@ -57,7 +62,7 @@ async function api(url, options) {
     showGate('Wrong or missing token.');
     throw new Error('unauthorized');
   }
-if (data.hardware || data.running || data.camera) applyState(data);
+  if (data.hardware || data.running || data.camera || data.config) applyState(data);
   if (!r.ok) {
     const err = new Error(data.error || 'request failed');
     err.status = r.status;
@@ -74,430 +79,12 @@ function post(url, body) {
   });
 }
 
-function setButtonState(ch, dir) {
-  active[ch] = dir;
-  document.querySelectorAll('[data-ch="' + ch + '"]').forEach((btn) => {
-    btn.classList.toggle('on', dir && btn.dataset.dir === dir);
-  });
-  const tag = document.querySelector('[data-run-tag="' + ch + '"]');
-  if (tag) {
-    tag.textContent = dir ? (dir + (state && state.latched && state.latched[String(ch)] ? ' · latched' : '')) : 'idle';
-    tag.classList.toggle('on', !!dir);
-  }
-}
-
-function speedLabel(delta) {
-  const d = Math.abs(delta);
-  if (d === 0) return 'neutral / stop';
-  if (d < 20) return 'very slow creep';
-  if (d < 50) return 'slow';
-  if (d < 100) return 'medium';
-  if (d < 200) return 'fast';
-  return 'very fast';
-}
-
-function renderHardware(hw) {
-  if (!hw) return;
-  if (hw.connected) {
-    hwBanner.className = 'banner ok show';
-    hwBanner.innerHTML = '<div><strong>PCA9685 connected</strong>I2C device at '
-      + hw.address + '.</div><button type="button" id="retryHw">Recheck</button>';
-  } else {
-    const lost = hw.lost;
-    hwBanner.className = 'banner ' + (lost ? 'danger' : 'warn') + ' show';
-    const title = lost ? 'PCA9685 connection lost' : 'No PCA9685 detected';
-    const err = hw.error || ('No I2C device at address: ' + hw.address);
-    hwBanner.innerHTML = '<div><strong>' + title + '</strong>UI stays up in demo mode. '
-      + 'Motors will not move until the board answers at ' + hw.address + '.'
-      + '<br><span style="opacity:.85">' + err + '</span></div>'
-      + '<button type="button" id="retryHw">Retry connect</button>';
-  }
-  const btn = document.getElementById('retryHw');
-  if (btn) btn.onclick = () => post('/api/hardware/retry', {});
-}
-
-
-function renderStatusStrip() {
-  if (!state) return;
-  const labels = (state.config && state.config.labels) || {};
-  const parts = [];
-  parts.push('<span class="pill ' + (state.hardware.connected ? 'on' : 'warn') + '">'
-    + (state.hardware.connected ? 'Board OK' : 'Demo mode') + '</span>');
-  if (state.camera) {
-    let camCls = 'pill';
-    let camText = 'Cam off';
-    if (!state.camera.available) { camCls += ' warn'; camText = 'Cam N/A'; }
-    else if (state.camera.streaming) { camCls += ' on'; camText = 'Cam live'; }
-    parts.push('<span class="' + camCls + '">' + camText + '</span>');
-  }
-  if (state.sequence && state.sequence.running) {
-    parts.push('<span class="pill on">Sequence: ' + (state.sequence.label || state.sequence.name) + '</span>');
-  }
-
-  (state.channels || []).forEach((ch) => {
-    const run = state.running[String(ch)];
-    const hit = state.feedback && state.feedback.limits && state.feedback.limits.triggered[String(ch)];
-    let cls = 'pill';
-    let text = (labels[String(ch)] || ('CH' + ch)) + ': idle';
-    if (hit) { cls += ' danger'; text = (labels[String(ch)] || ('CH' + ch)) + ': LIMIT'; }
-    else if (run) { cls += ' on'; text = (labels[String(ch)] || ('CH' + ch)) + ': ' + run; }
-    parts.push('<span class="' + cls + '">' + text + '</span>');
-  });
-
-  if (state.feedback && state.feedback.encoders) {
-    const enc = state.feedback.encoders;
-    parts.push('<span class="pill">' + (enc.enabled ? 'Encoders on' : 'Encoders later') + '</span>');
-  }
-  statusStrip.innerHTML = parts.join('');
-  toolbar.classList.toggle('armed', !!(state.any_latched || state.any_running || (state.sequence && state.sequence.running)));
-}
-
-function renderTools() {
-  if (!state || !state.config) return;
-  const presets = state.config.presets || {};
-  const sequences = state.config.sequences || {};
-  const presetList = document.getElementById('presetList');
-  const sequenceList = document.getElementById('sequenceList');
-  presetList.replaceChildren();
-  sequenceList.replaceChildren();
-
-  Object.keys(presets).forEach((name) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chip';
-    btn.textContent = presets[name].label || name;
-    btn.onclick = async () => {
-      await post('/api/presets/' + encodeURIComponent(name) + '/apply', {});
-      building = true;
-      buildJoints();
-      building = false;
-    };
-    presetList.appendChild(btn);
-  });
-
-  Object.keys(sequences).forEach((name) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chip' + (state.sequence && state.sequence.name === name ? ' active' : '');
-    btn.textContent = sequences[name].label || name;
-    btn.onclick = () => post('/api/sequences/' + encodeURIComponent(name) + '/run', {});
-    sequenceList.appendChild(btn);
-  });
-
-  document.getElementById('maxOffset').value = state.config.max_offset_us;
-  document.getElementById('cut').checked = !!state.config.cut_signal;
-  document.getElementById('encoderNote').textContent =
-    (state.config.encoders && state.config.encoders.note) ||
-    'Encoders are not wired yet; limit switches can still hard-stop a joint.';
-}
-
-function bindHold(btn, ch, dir) {
-  let timer = null, holding = false;
-
-  const startHold = (e) => {
-    e.preventDefault();
-    if (holding) return;
-    holding = true;
-    try { btn.setPointerCapture(e.pointerId); } catch (_) {}
-    setButtonState(ch, dir);
-    post('/api/run', { ch, dir, latch: false });
-    timer = setInterval(() => post('/api/run', { ch, dir, latch: false }), HOLD_INTERVAL);
-  };
-
-  const endHold = () => {
-    if (!holding) return;
-    holding = false;
-    clearInterval(timer);
-    setButtonState(ch, null);
-    post('/api/stop', { ch });
-  };
-
-  const tapLatch = (e) => {
-    e.preventDefault();
-    if (active[ch] === dir) {
-      setButtonState(ch, null);
-      post('/api/stop', { ch });
-      return;
-    }
-    setButtonState(ch, dir);
-    post('/api/run', { ch, dir, latch: true });
-  };
-
-  btn.addEventListener('pointerdown', (e) => {
-    if (latchMode) tapLatch(e);
-    else startHold(e);
-  });
-  btn.addEventListener('pointerup', () => { if (!latchMode) endHold(); });
-  btn.addEventListener('pointercancel', () => { if (!latchMode) endHold(); });
-  btn.addEventListener('lostpointercapture', () => { if (!latchMode) endHold(); });
-  btn.addEventListener('contextmenu', (e) => e.preventDefault());
-}
-
-function makeStepper(label, ch, key, value, min, max, getStop) {
-  let current = value;
-  const row = document.createElement('div');
-  row.className = 'pulse-row';
-  const top = document.createElement('div');
-  top.className = 'pulse-row-top';
-  const title = document.createElement('strong');
-  title.textContent = label;
-  const hint = document.createElement('span');
-  hint.className = 'pulse-hint';
-  top.append(title, hint);
-
-  const stepper = document.createElement('div');
-  stepper.className = 'stepper';
-  const input = document.createElement('input');
-  input.type = 'number';
-  input.min = min;
-  input.max = max;
-  input.step = 10;
-  input.value = current;
-  input.inputMode = 'numeric';
-
-  function refreshHint() {
-    if (key === 'stop') {
-      hint.textContent = 'center / no spin target';
-      return;
-    }
-    const delta = current - getStop();
-    const sign = delta > 0 ? '+' : '';
-    hint.textContent = sign + delta + ' µs from Stop · ' + speedLabel(delta);
-  }
-
-  function commit(next) {
-    next = Math.max(min, Math.min(max, Math.round(next / 5) * 5));
-    current = next;
-    input.value = current;
-    refreshHint();
-    post('/api/config', { ch, [key]: current });
-  }
-
-  function mkBtn(text, delta) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = text;
-    b.addEventListener('click', () => commit(current + delta));
-    return b;
-  }
-
-  stepper.append(mkBtn('−50', -50), mkBtn('−10', -10), input, mkBtn('+10', 10), mkBtn('+50', 50));
-  input.addEventListener('change', () => {
-    const v = parseInt(input.value, 10);
-    if (isNaN(v)) { input.value = current; return; }
-    commit(v);
-  });
-
-  row.append(top, stepper);
-  refreshHint();
-  row.setStopAware = refreshHint;
-  row.getValue = () => current;
-  return row;
-}
-
-function buildJoints() {
-  const cards = document.getElementById('cards');
-  cards.replaceChildren();
-  const cfg = state.config;
-  const labels = cfg.labels || {};
-
-  state.channels.forEach((ch) => {
-    const c = cfg.channels[String(ch)];
-    const joint = document.createElement('section');
-    joint.className = 'joint';
-    joint.dataset.joint = ch;
-
-    const head = document.createElement('div');
-    head.className = 'joint-head';
-    const title = document.createElement('h2');
-    title.textContent = labels[String(ch)] || ('Channel ' + ch);
-    const meta = document.createElement('div');
-    meta.className = 'joint-meta';
-    meta.innerHTML = '<span class="ch-tag">CH ' + ch + '</span><span class="run-tag" data-run-tag="' + ch + '">idle</span>';
-    head.append(title, meta);
-
-    const btns = document.createElement('div');
-    btns.className = 'btns';
-    const back = document.createElement('button');
-    back.type = 'button';
-    back.dataset.ch = ch;
-    back.dataset.dir = 'back';
-    back.textContent = '\u25C0 Back';
-    const forth = document.createElement('button');
-    forth.type = 'button';
-    forth.dataset.ch = ch;
-    forth.dataset.dir = 'forth';
-    forth.textContent = 'Forth \u25B6';
-    btns.append(back, forth);
-    bindHold(back, ch, 'back');
-    bindHold(forth, ch, 'forth');
-
-    const opts = document.createElement('div');
-    opts.className = 'joint-opts';
-    const nameField = document.createElement('label');
-    nameField.className = 'field';
-    nameField.textContent = 'Joint name';
-    const nameInput = document.createElement('input');
-    nameInput.type = 'text';
-    nameInput.maxLength = 32;
-    nameInput.value = labels[String(ch)] || '';
-    nameInput.addEventListener('change', () => {
-      post('/api/config', { ch, label: nameInput.value }).then(() => {
-        if (state && state.config) title.textContent = state.config.labels[String(ch)] || nameInput.value;
-      });
-    });
-    nameField.appendChild(nameInput);
-
-    const rev = document.createElement('label');
-    rev.className = 'check';
-    const revInput = document.createElement('input');
-    revInput.type = 'checkbox';
-    revInput.checked = !!(cfg.reversed && cfg.reversed[String(ch)]);
-    revInput.addEventListener('change', () => post('/api/config', { ch, reversed: revInput.checked }));
-    rev.append(revInput, document.createTextNode(' Reverse direction'));
-    opts.append(nameField, rev);
-
-    const cal = document.createElement('details');
-    cal.className = 'cal';
-    const summary = document.createElement('summary');
-    summary.textContent = 'Calibrate speed pulses';
-    const help = document.createElement('p');
-    help.className = 'cal-help';
-    help.textContent = 'Stop is “don’t spin.” Soft max offset caps how far Back/Forth can sit from Stop.';
-
-    let stopVal = c.stop;
-    const getStop = () => stopVal;
-    const pulseGrid = document.createElement('div');
-    pulseGrid.className = 'pulse-grid';
-    const backRow = makeStepper('Back', ch, 'back', c.back, state.min_us, state.max_us, getStop);
-    const forthRow = makeStepper('Forth', ch, 'forth', c.forth, state.min_us, state.max_us, getStop);
-    const stopRow = makeStepper('Stop', ch, 'stop', c.stop, state.min_us, state.max_us, getStop);
-    const originalStopCommit = stopRow.querySelector('input');
-    originalStopCommit.addEventListener('change', () => {
-      stopVal = parseInt(originalStopCommit.value, 10) || stopVal;
-      backRow.setStopAware();
-      forthRow.setStopAware();
-    });
-    // Keep stopVal in sync when using stepper buttons on Stop
-    const stopButtons = stopRow.querySelectorAll('button');
-    stopButtons.forEach((b) => b.addEventListener('click', () => {
-      setTimeout(() => {
-        stopVal = stopRow.getValue();
-        backRow.setStopAware();
-        forthRow.setStopAware();
-      }, 0);
-    }));
-
-    pulseGrid.append(backRow, stopRow, forthRow);
-    cal.append(summary, help, pulseGrid);
-    joint.append(head, btns, opts, cal);
-    cards.appendChild(joint);
-
-    if (state.running && state.running[String(ch)]) {
-      setButtonState(ch, state.running[String(ch)]);
-    }
-  });
-}
-
-function cameraStreamUrl() {
-  return '/api/camera/stream?token=' + encodeURIComponent(token) + '&t=' + Date.now();
-}
-
-function renderCamera(cam) {
-  const panel = document.getElementById('cameraPanel');
-  const note = document.getElementById('cameraNote');
-  const startBtn = document.getElementById('cameraStart');
-  const stopBtn = document.getElementById('cameraStop');
-  const snapBtn = document.getElementById('cameraSnap');
-  const placeholder = document.getElementById('cameraPlaceholder');
-  if (!panel || !cam) return;
-
-  const available = !!cam.available;
-  panel.classList.toggle('is-unavailable', !available);
-
-  if (!available) {
-    if (note) {
-      note.textContent = cam.error
-        || 'No camera — install python3-picamera2 and check the CSI ribbon.';
-    }
-    if (startBtn) startBtn.disabled = true;
-    if (stopBtn) stopBtn.disabled = true;
-    if (snapBtn) snapBtn.disabled = true;
-    const feed = document.getElementById('cameraFeed');
-    if (feed) {
-      feed.removeAttribute('src');
-      feed.hidden = true;
-    }
-    if (placeholder) {
-      placeholder.hidden = false;
-      placeholder.textContent = 'Camera unavailable';
-    }
-    return;
-  }
-
-  const size = (cam.size && cam.size.join('×')) || '640×480';
-  if (note) {
-    note.textContent = cam.streaming
-      ? ('Live ' + size + ' @ ~' + (cam.fps || 12) + ' fps')
-      : ('Ready ' + size + ' — press Start for live view');
-  }
-  if (snapBtn) snapBtn.disabled = false;
-
-  const feed = document.getElementById('cameraFeed');
-  if (cam.streaming) {
-    if (startBtn) startBtn.disabled = true;
-    if (stopBtn) stopBtn.disabled = false;
-    if (feed && (!feed.src || feed.hidden)) {
-      feed.hidden = false;
-      if (placeholder) placeholder.hidden = true;
-      feed.src = cameraStreamUrl();
-    }
-  } else {
-    if (startBtn) startBtn.disabled = false;
-    if (stopBtn) stopBtn.disabled = true;
-    if (feed && feed.src) {
-      feed.removeAttribute('src');
-      feed.hidden = true;
-    }
-    if (placeholder) {
-      placeholder.hidden = false;
-      placeholder.textContent = 'Feed stopped';
-    }
-  }
-}
-
-function applyState(data) {
-  const prevChannels = state && JSON.stringify(state.config && state.config.channels);
-  state = Object.assign({}, state || {}, data);
-  if (data.config) state.config = data.config;
-  renderHardware(state.hardware);
-  renderCamera(state.camera);
-  renderStatusStrip();
-  renderTools();
-
-  (state.channels || []).forEach((ch) => {
-    const joint = document.querySelector('[data-joint="' + ch + '"]');
-    const hit = state.feedback && state.feedback.limits && state.feedback.limits.triggered[String(ch)];
-    if (joint) joint.classList.toggle('limit-hit', !!hit);
-    const dir = state.running[String(ch)];
-    if (!building) setButtonState(ch, dir || null);
-  });
-
-  // Rebuild joints only when channel pulse map identity changes from preset apply etc.
-  const nextChannels = JSON.stringify(state.config && state.config.channels);
-  if (!building && prevChannels && nextChannels !== prevChannels) {
-    const cards = document.getElementById('cards');
-    if (cards && cards.children.length) {
-      // Update labels/reverse checkboxes lightly; full rebuild on unlock / preset
-    }
-  }
-}
-
 function showGate(msg) {
-  gateEl.classList.add('open');
-  appEl.classList.remove('open');
-  setStatus(msg || '');
   stopPolling();
+  stopBaseHold();
+  appEl.classList.remove('open');
+  gateEl.classList.add('open');
+  if (msg) setStatus(msg);
 }
 
 function showApp() {
@@ -515,8 +102,268 @@ function stopPolling() {
 function startPolling() {
   stopPolling();
   statusTimer = setInterval(() => {
-    api('/api/status').catch(() => setStatus('Connection problem: hold-mode servos stop automatically.'));
+    api('/api/status').catch(() => setStatus('Link degraded — hold-mode base stops automatically.'));
   }, STATUS_INTERVAL);
+}
+
+function activeChannels() {
+  const fromState = state && (state.active_channels || (state.config && state.config.ui && state.config.ui.active_channels));
+  if (Array.isArray(fromState) && fromState.length) return fromState.map(Number);
+  return [BASE_CH, SHOULDER_CH];
+}
+
+function shoulderCfg() {
+  return (state && state.config && state.config.channels && state.config.channels[String(SHOULDER_CH)]) || {};
+}
+
+function cameraStreamUrl() {
+  return '/api/camera/stream?token=' + encodeURIComponent(token) + '&t=' + Date.now();
+}
+
+function renderHardware(hw) {
+  if (!hw) return;
+  if (hw.connected) {
+    hwBanner.className = 'banner ok show';
+    hwBanner.innerHTML = '<div><strong>PCA9685 ONLINE</strong>I2C ' + hw.address + '</div><button type="button" id="retryHw">RECHECK</button>';
+  } else {
+    const lost = hw.lost;
+    hwBanner.className = 'banner ' + (lost ? 'danger' : 'warn') + ' show';
+    hwBanner.innerHTML = '<div><strong>' + (lost ? 'PCA9685 LOST' : 'PCA9685 OFFLINE') + '</strong>'
+      + (hw.error || '') + '</div><button type="button" id="retryHw">RETRY</button>';
+  }
+  const btn = document.getElementById('retryHw');
+  if (btn) btn.onclick = () => post('/api/hardware/retry', {});
+}
+
+function renderCamera(cam) {
+  const note = document.getElementById('cameraNote');
+  const startBtn = document.getElementById('cameraStart');
+  const stopBtn = document.getElementById('cameraStop');
+  const snapBtn = document.getElementById('cameraSnap');
+  const feed = document.getElementById('cameraFeed');
+  const placeholder = document.getElementById('cameraPlaceholder');
+  if (!cam) return;
+
+  if (!cam.available) {
+    if (note) note.textContent = (cam.error || 'NO SENSOR').toUpperCase().slice(0, 48);
+    if (startBtn) startBtn.disabled = true;
+    if (stopBtn) stopBtn.disabled = true;
+    if (snapBtn) snapBtn.disabled = true;
+    if (feed) { feed.removeAttribute('src'); feed.hidden = true; }
+    if (placeholder) { placeholder.hidden = false; placeholder.textContent = 'NO SIGNAL'; }
+    return;
+  }
+
+  if (note) {
+    note.textContent = cam.streaming
+      ? ('LIVE ' + ((cam.size && cam.size.join('×')) || '640×480'))
+      : 'STANDBY';
+  }
+  if (snapBtn) snapBtn.disabled = false;
+  if (cam.streaming) {
+    if (startBtn) startBtn.disabled = true;
+    if (stopBtn) stopBtn.disabled = false;
+    if (feed && (!feed.src || feed.hidden)) {
+      feed.hidden = false;
+      if (placeholder) placeholder.hidden = true;
+      feed.src = cameraStreamUrl();
+    }
+  } else {
+    if (startBtn) startBtn.disabled = false;
+    if (stopBtn) stopBtn.disabled = true;
+    if (feed && feed.src) {
+      feed.removeAttribute('src');
+      feed.hidden = true;
+    }
+    if (placeholder) {
+      placeholder.hidden = false;
+      placeholder.textContent = 'NO SIGNAL';
+    }
+  }
+}
+
+function setTargeting(on, persist) {
+  targetingOn = !!on;
+  const el = document.getElementById('crosshair');
+  if (el) el.classList.toggle('is-on', targetingOn);
+  const toggle = document.getElementById('targetingToggle');
+  if (toggle) toggle.checked = targetingOn;
+  localStorage.setItem(TARGET_KEY, targetingOn ? '1' : '0');
+  if (persist) post('/api/ui', { targeting: targetingOn });
+}
+
+function renderStatusStrip() {
+  if (!state) return;
+  const labels = (state.config && state.config.labels) || {};
+  const parts = [];
+  parts.push('<span class="pill ' + (state.hardware && state.hardware.connected ? 'on' : 'warn') + '">'
+    + (state.hardware && state.hardware.connected ? 'BOARD OK' : 'DEMO') + '</span>');
+  if (state.camera) {
+    let camCls = 'pill';
+    let camText = 'CAM OFF';
+    if (!state.camera.available) { camCls += ' warn'; camText = 'CAM N/A'; }
+    else if (state.camera.streaming) { camCls += ' on'; camText = 'CAM LIVE'; }
+    parts.push('<span class="' + camCls + '">' + camText + '</span>');
+  }
+  activeChannels().forEach((ch) => {
+    const run = state.running && state.running[String(ch)];
+    const cfg = state.config.channels[String(ch)] || {};
+    let text = (labels[String(ch)] || ('CH' + ch)).toUpperCase();
+    let cls = 'pill';
+    if (cfg.mode === 'positional') {
+      text += ' ' + (cfg.angle != null ? cfg.angle : '—') + '°';
+      cls += ' on';
+    } else if (run) {
+      text += ' ' + run.toUpperCase();
+      cls += ' on';
+    } else {
+      text += ' IDLE';
+    }
+    parts.push('<span class="' + cls + '">' + text + '</span>');
+  });
+  statusStrip.innerHTML = parts.join('');
+  toolbar.classList.toggle('armed', !!(state.any_latched || state.any_running));
+}
+
+function renderShoulder() {
+  const cfg = shoulderCfg();
+  const angle = cfg.angle != null ? Number(cfg.angle) : 90;
+  const step = cfg.angle_step != null ? Number(cfg.angle_step) : 10;
+  const display = document.getElementById('angleDisplay');
+  const slider = document.getElementById('angleSlider');
+  const hud = document.getElementById('shoulderHudAngle');
+  if (display) display.textContent = angle + '°';
+  if (hud) hud.textContent = 'SH ' + angle + '°';
+  if (slider && document.activeElement !== slider) {
+    slider.min = String(cfg.angle_min != null ? cfg.angle_min : 0);
+    slider.max = String(cfg.angle_max != null ? cfg.angle_max : 180);
+    slider.step = String(step);
+    slider.value = String(angle);
+  }
+  const minIn = document.getElementById('posMinUs');
+  const maxIn = document.getElementById('posMaxUs');
+  if (minIn && document.activeElement !== minIn) minIn.value = cfg.min_us != null ? cfg.min_us : 1000;
+  if (maxIn && document.activeElement !== maxIn) maxIn.value = cfg.max_us != null ? cfg.max_us : 2000;
+  ['angleUp', 'angleDown'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    const sign = id === 'angleUp' ? 1 : -1;
+    btn.dataset.delta = String(sign * step);
+    btn.textContent = (sign > 0 ? '+' : '−') + step + '°';
+  });
+  const dpadUp = document.getElementById('dpadUp');
+  const dpadDown = document.getElementById('dpadDown');
+  if (dpadUp) dpadUp.dataset.delta = String(step);
+  if (dpadDown) dpadDown.dataset.delta = String(-step);
+}
+
+function renderBase() {
+  const run = state && state.running && state.running[String(BASE_CH)];
+  const text = run === 'back' ? '◀ SPIN' : run === 'forth' ? 'SPIN ▶' : 'IDLE';
+  const baseReadout = document.getElementById('baseReadout');
+  const baseHud = document.getElementById('baseHudStatus');
+  if (baseReadout) baseReadout.textContent = text;
+  if (baseHud) baseHud.textContent = 'BASE ' + text;
+  document.querySelectorAll('[data-ch="' + BASE_CH + '"]').forEach((btn) => {
+    btn.classList.toggle('on', !!(run && btn.dataset.dir === run));
+  });
+}
+
+function renderTools() {
+  if (!state || !state.config) return;
+  const presets = state.config.presets || {};
+  const sequences = state.config.sequences || {};
+  const presetList = document.getElementById('presetList');
+  const sequenceList = document.getElementById('sequenceList');
+  if (!presetList || !sequenceList) return;
+  presetList.replaceChildren();
+  sequenceList.replaceChildren();
+  Object.keys(presets).forEach((name) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = presets[name].label || name;
+    btn.onclick = () => post('/api/presets/' + encodeURIComponent(name) + '/apply', {});
+    presetList.appendChild(btn);
+  });
+  Object.keys(sequences).forEach((name) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = sequences[name].label || name;
+    btn.onclick = () => post('/api/sequences/' + encodeURIComponent(name) + '/run', {});
+    sequenceList.appendChild(btn);
+  });
+  const maxOffset = document.getElementById('maxOffset');
+  if (maxOffset && document.activeElement !== maxOffset) {
+    maxOffset.value = state.config.max_offset_us || 400;
+  }
+  const cut = document.getElementById('cut');
+  if (cut) cut.checked = !!state.config.cut_signal;
+  const enc = document.getElementById('encoderNote');
+  if (enc && state.config.encoders) enc.textContent = state.config.encoders.note || '';
+}
+
+function applyState(data) {
+  state = Object.assign({}, state || {}, data);
+  if (data.config) state.config = data.config;
+  renderHardware(state.hardware);
+  renderCamera(state.camera);
+  renderStatusStrip();
+  renderBase();
+  renderShoulder();
+  renderTools();
+  if (state.config && state.config.ui && typeof state.config.ui.targeting === 'boolean') {
+    // Prefer server only on first unlock if local unset — keep local toggle authoritative while session runs.
+  }
+}
+
+function stopBaseHold() {
+  clearInterval(baseHoldTimer);
+  baseHoldTimer = null;
+  if (baseHoldDir) {
+    baseHoldDir = null;
+    post('/api/stop', { ch: BASE_CH });
+  }
+  document.querySelectorAll('[data-ch="' + BASE_CH + '"]').forEach((b) => b.classList.remove('on'));
+}
+
+function startBaseHold(dir) {
+  if (latchMode) {
+    const cur = state && state.running && state.running[String(BASE_CH)];
+    if (cur === dir) {
+      post('/api/stop', { ch: BASE_CH });
+      return;
+    }
+    post('/api/run', { ch: BASE_CH, dir, latch: true });
+    return;
+  }
+  stopBaseHold();
+  baseHoldDir = dir;
+  post('/api/run', { ch: BASE_CH, dir, latch: false });
+  baseHoldTimer = setInterval(() => {
+    post('/api/run', { ch: BASE_CH, dir, latch: false });
+  }, HOLD_INTERVAL);
+}
+
+function nudgeShoulder(delta) {
+  return post('/api/position', { ch: SHOULDER_CH, delta: Number(delta) });
+}
+
+function setShoulderAngle(angle) {
+  return post('/api/position', { ch: SHOULDER_CH, angle: Number(angle) });
+}
+
+function bindHoldButton(btn, dir) {
+  const start = (e) => {
+    e.preventDefault();
+    try { btn.setPointerCapture(e.pointerId); } catch (_e) { /* ignore */ }
+    startBaseHold(dir);
+  };
+  const end = () => { if (!latchMode) stopBaseHold(); };
+  btn.addEventListener('pointerdown', start);
+  btn.addEventListener('pointerup', end);
+  btn.addEventListener('pointercancel', end);
+  btn.addEventListener('lostpointercapture', end);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
 async function unlock(nextToken) {
@@ -528,18 +375,15 @@ async function unlock(nextToken) {
   try {
     const info = await api('/api/config');
     sessionStorage.setItem(TOKEN_KEY, token);
-    building = true;
-    applyState(info);
     document.getElementById('latch').checked = latchMode;
     updateModeHint();
-    buildJoints();
-    building = false;
+    applyState(info);
+    setTargeting(targetingOn, false);
     showApp();
   } catch (err) {
     if (err.message !== 'unauthorized') showGate('Could not reach the server.');
   }
 }
-
 
 document.getElementById('unlock').addEventListener('click', () => {
   unlock(document.getElementById('token').value);
@@ -547,8 +391,9 @@ document.getElementById('unlock').addEventListener('click', () => {
 document.getElementById('token').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') unlock(document.getElementById('token').value);
 });
+
 document.getElementById('stopall').addEventListener('click', () => {
-  Object.keys(active).forEach((ch) => setButtonState(Number(ch), null));
+  stopBaseHold();
   post('/api/stop', { all: true, estop: true });
 });
 document.getElementById('cut').addEventListener('change', (e) => post('/api/config', { cut_signal: e.target.checked }));
@@ -556,12 +401,31 @@ document.getElementById('latch').addEventListener('change', (e) => {
   latchMode = e.target.checked;
   sessionStorage.setItem(LATCH_KEY, latchMode ? '1' : '0');
   updateModeHint();
-  if (!latchMode) {
-    Object.keys(active).forEach((ch) => setButtonState(Number(ch), null));
-    post('/api/stop', { all: true });
-  }
+  if (!latchMode) stopBaseHold();
+});
+document.getElementById('targetingToggle').addEventListener('change', (e) => {
+  setTargeting(e.target.checked, true);
 });
 document.getElementById('theme').addEventListener('change', (e) => applyTheme(e.target.value));
+
+bindHoldButton(document.getElementById('dpadLeft'), 'back');
+bindHoldButton(document.getElementById('dpadRight'), 'forth');
+document.getElementById('dpadStop').addEventListener('click', () => stopBaseHold());
+document.getElementById('dpadUp').addEventListener('click', () => nudgeShoulder(10));
+document.getElementById('dpadDown').addEventListener('click', () => nudgeShoulder(-10));
+document.getElementById('angleUp').addEventListener('click', (e) => nudgeShoulder(e.currentTarget.dataset.delta || 10));
+document.getElementById('angleDown').addEventListener('click', (e) => nudgeShoulder(e.currentTarget.dataset.delta || -10));
+document.getElementById('angleSlider').addEventListener('change', (e) => setShoulderAngle(e.target.value));
+document.getElementById('angleSlider').addEventListener('input', (e) => {
+  document.getElementById('angleDisplay').textContent = e.target.value + '°';
+});
+
+document.getElementById('posCalSave').addEventListener('click', () => {
+  const min_us = parseInt(document.getElementById('posMinUs').value, 10);
+  const max_us = parseInt(document.getElementById('posMaxUs').value, 10);
+  post('/api/config', { ch: SHOULDER_CH, min_us, max_us });
+});
+
 document.getElementById('presetSave').addEventListener('click', async () => {
   const name = (document.getElementById('presetName').value || 'custom').trim().slice(0, 40);
   await post('/api/presets/' + encodeURIComponent(name) + '/save', { label: name });
@@ -571,8 +435,8 @@ document.getElementById('maxOffset').addEventListener('change', (e) => {
   post('/api/config', { max_offset_us: parseInt(e.target.value, 10) });
 });
 document.getElementById('selfTest').addEventListener('click', async () => {
-  if (!confirm('Run a short twitch on every joint?')) return;
-  setStatus('Running self-test…');
+  if (!confirm('Run a short motion test on active joints?')) return;
+  setStatus('Self-test…');
   try {
     const data = await api('/api/selftest', { method: 'POST', body: {} });
     setStatus(data.ok ? 'Self-test finished.' : (data.error || 'Self-test failed'));
@@ -582,9 +446,9 @@ document.getElementById('selfTest').addEventListener('click', async () => {
 });
 
 document.getElementById('cameraStart').addEventListener('click', async () => {
-  setStatus('Starting camera…');
+  setStatus('Starting optic…');
   try {
-    const data = await api('/api/camera/start', { method: 'POST', body: {} });
+    await api('/api/camera/start', { method: 'POST', body: {} });
     const feed = document.getElementById('cameraFeed');
     const placeholder = document.getElementById('cameraPlaceholder');
     if (feed) {
@@ -592,33 +456,25 @@ document.getElementById('cameraStart').addEventListener('click', async () => {
       feed.src = cameraStreamUrl();
     }
     if (placeholder) placeholder.hidden = true;
-    setStatus(data.ok ? 'Camera live.' : (data.error || 'Camera start failed'));
+    setStatus('Optic live.');
   } catch (err) {
     setStatus(err.message || 'Camera start failed');
   }
 });
-
 document.getElementById('cameraStop').addEventListener('click', async () => {
   try {
     await api('/api/camera/stop', { method: 'POST', body: {} });
     const feed = document.getElementById('cameraFeed');
-    if (feed) {
-      feed.removeAttribute('src');
-      feed.hidden = true;
-    }
+    if (feed) { feed.removeAttribute('src'); feed.hidden = true; }
     const placeholder = document.getElementById('cameraPlaceholder');
-    if (placeholder) {
-      placeholder.hidden = false;
-      placeholder.textContent = 'Feed stopped';
-    }
-    setStatus('Camera stopped.');
+    if (placeholder) { placeholder.hidden = false; placeholder.textContent = 'NO SIGNAL'; }
+    setStatus('Optic stopped.');
   } catch (err) {
     setStatus(err.message || 'Camera stop failed');
   }
 });
-
 document.getElementById('cameraSnap').addEventListener('click', async () => {
-  setStatus('Capturing snapshot…');
+  setStatus('Capturing…');
   try {
     const r = await fetch('/api/camera/snapshot?token=' + encodeURIComponent(token), {
       headers: { 'X-Servo-Token': token },
@@ -649,7 +505,54 @@ document.getElementById('cameraSnap').addEventListener('click', async () => {
   }
 });
 
-applyTheme(localStorage.getItem(THEME_KEY) || 'system');
+// Need config POST to accept min_us/max_us for positional channel
+// (handled in web.py — add if missing)
+
+window.addEventListener('keydown', (e) => {
+  if (!appEl.classList.contains('open')) return;
+  if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+  if (keysDown.has(e.code)) {
+    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') e.preventDefault();
+    return;
+  }
+  keysDown.add(e.code);
+  if (e.code === 'ArrowLeft') {
+    e.preventDefault();
+    startBaseHold('back');
+  } else if (e.code === 'ArrowRight') {
+    e.preventDefault();
+    startBaseHold('forth');
+  } else if (e.code === 'ArrowUp') {
+    e.preventDefault();
+    nudgeShoulder(10);
+  } else if (e.code === 'ArrowDown') {
+    e.preventDefault();
+    nudgeShoulder(-10);
+  } else if (e.code === 'Space') {
+    e.preventDefault();
+    stopBaseHold();
+  } else if (e.code === 'Escape') {
+    e.preventDefault();
+    stopBaseHold();
+    post('/api/stop', { all: true, estop: true });
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  keysDown.delete(e.code);
+  if (!appEl.classList.contains('open')) return;
+  if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    if (!latchMode) stopBaseHold();
+  }
+});
+
+window.addEventListener('blur', () => {
+  keysDown.clear();
+  if (!latchMode) stopBaseHold();
+});
+
+applyTheme(localStorage.getItem(THEME_KEY) || 'anduril');
+setTargeting(targetingOn, false);
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

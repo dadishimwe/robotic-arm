@@ -8,9 +8,11 @@ import feedback
 import hardware as hw
 import sequences
 from config import (
+    ACTIVE_CHANNELS,
     CHANNELS,
     MIN_US,
     MAX_US,
+    channel_mode,
     clamp_drive_pulse,
     save_config,
 )
@@ -61,8 +63,10 @@ def public_state():
             },
             "limits": hw.cfg.get("limits"),
             "encoders": hw.cfg.get("encoders"),
+            "ui": hw.cfg.get("ui") or {"active_channels": list(ACTIVE_CHANNELS), "targeting": True},
         },
         "channels": CHANNELS,
+        "active_channels": (hw.cfg.get("ui") or {}).get("active_channels") or list(ACTIVE_CHANNELS),
         "min_us": MIN_US,
         "max_us": MAX_US,
     }
@@ -176,6 +180,28 @@ def api_set_config():
                 elif hw.running[ch] in ("back", "forth"):
                     hw.drive_direction(ch, hw.running[ch])
 
+            if "ch" in data and any(k in data for k in ("min_us", "max_us", "center_us", "angle_step", "mode")):
+                ch = int(data["ch"])
+                if ch not in CHANNELS:
+                    raise ValueError("bad channel")
+                ch_cfg = hw.cfg["channels"][str(ch)]
+                if "mode" in data:
+                    mode = str(data["mode"]).lower()
+                    ch_cfg["mode"] = "positional" if mode == "positional" else "continuous"
+                for key in ("min_us", "max_us", "center_us"):
+                    if key in data:
+                        val = int(data[key])
+                        if not MIN_US <= val <= MAX_US:
+                            raise ValueError("pulse out of range")
+                        ch_cfg[key] = val
+                if "angle_step" in data:
+                    ch_cfg["angle_step"] = max(1, min(45, int(data["angle_step"])))
+                if ch_cfg.get("min_us", 0) > ch_cfg.get("max_us", 0):
+                    ch_cfg["min_us"], ch_cfg["max_us"] = ch_cfg["max_us"], ch_cfg["min_us"]
+                if channel_mode(ch_cfg) == "positional":
+                    # Re-apply current angle with new limits.
+                    hw.set_angle(ch, ch_cfg.get("angle", 90), persist=False)
+
             save_config(hw.cfg)
         return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
@@ -191,10 +217,49 @@ def api_run():
             raise ValueError("bad request")
         use_latch = bool(data.get("latch"))
         with hw.lock:
+            if channel_mode(hw.cfg["channels"][str(ch)]) == "positional":
+                raise ValueError("channel is positional — use /api/position")
             if (feedback.status_payload()["limits"]["triggered"] or {}).get(str(ch)):
                 hw.release(ch)
                 return jsonify(error="limit switch active", **public_state()), 409
             hw.run_channel(ch, direction, use_latch)
+        return jsonify(ok=True, **public_state())
+    except (ValueError, KeyError, TypeError) as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.post("/api/position")
+def api_position():
+    """Set or nudge a positional joint: { ch, angle } or { ch, delta }."""
+    try:
+        data = parse_json()
+        ch = int(data["ch"])
+        if ch not in CHANNELS:
+            raise ValueError("bad channel")
+        with hw.lock:
+            if channel_mode(hw.cfg["channels"][str(ch)]) != "positional":
+                raise ValueError("channel is not positional")
+            if "delta" in data:
+                angle, us = hw.nudge_angle(ch, int(data["delta"]), persist=True)
+            elif "angle" in data:
+                angle, us = hw.set_angle(ch, int(data["angle"]), persist=True)
+            else:
+                raise ValueError("expected angle or delta")
+        return jsonify(ok=True, angle=angle, us=us, **public_state())
+    except (ValueError, KeyError, TypeError) as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.post("/api/ui")
+def api_ui():
+    """Persist UI prefs (targeting overlay, etc.)."""
+    try:
+        data = parse_json()
+        with hw.lock:
+            ui = hw.cfg.setdefault("ui", {})
+            if "targeting" in data:
+                ui["targeting"] = bool(data["targeting"])
+            save_config(hw.cfg)
         return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400

@@ -1,6 +1,11 @@
 # Robotic arm servo panel
 
-Flask web UI for continuous-rotation servos on a **PCA9685** (I2C address `0x40`), meant to run on a Raspberry Pi.
+Flask web UI for a **PCA9685** (I2C address `0x40`) on a Raspberry Pi. The targeting dashboard focuses on **two axes** for now:
+
+- **CH0 Base** — continuous-rotation MG996R (hold ←/→)
+- **CH1 Shoulder** — positional MG90S (tap ↑/↓ in 10° steps, angle readout)
+
+UI is an Anduril-inspired dark HUD with live CSI camera and optional targeting reticle.
 
 ## Quick start
 
