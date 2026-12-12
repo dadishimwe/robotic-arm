@@ -160,7 +160,8 @@ function cameraStreamUrl() {
 function renderHardware(hw) {
   if (!hw) return;
   if (hw.connected) {
-    hwBanner.className = 'banner ok show';
+    // Landscape CSS hides .ok; portrait still shows briefly if needed.
+    hwBanner.className = 'banner ok';
     hwBanner.innerHTML = '<div><strong>PCA9685 ONLINE</strong>I2C ' + hw.address + '</div><button type="button" id="retryHw">RECHECK</button>';
   } else {
     const lost = hw.lost;

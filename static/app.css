@@ -1124,10 +1124,12 @@ body.is-viewer .dpad-btn {
   .play-stage {
     display: flex;
     flex-direction: column;
+    gap: 6px;
   }
-  .hud-optic { order: 1; min-height: 34vh; }
-  .play-right { order: 2; }
-  .play-left { order: 3; }
+  /* Camera first, D-pad immediately under it, then HOME/joints */
+  .hud-optic { order: 1; min-height: 32vh; margin-bottom: 0; }
+  .play-left { order: 2; gap: 6px; }
+  .play-right { order: 3; gap: 6px; }
 
   .park-row {
     display: grid;
@@ -1146,114 +1148,154 @@ body.is-viewer .dpad-btn {
   .slew-btn { width: 100%; min-height: 44px; }
 
   .hud-viewport {
-    min-height: 32vh;
-    max-height: 46vh;
+    min-height: 30vh;
+    max-height: 42vh;
     touch-action: none;
   }
-  .hud-panel { padding: 14px; }
-  .angle-display { font-size: 2rem; }
+  .play-left .hud-panel { padding: 10px; }
+  .play-joint-panel { padding: 10px; }
+  .play-joint-panel .angle-display {
+    font-size: 1.6rem;
+    margin: 2px 0 6px;
+  }
   .angle-actions button { min-height: 48px; }
 
   .dpad-panel {
     position: sticky;
-    bottom: max(4px, env(safe-area-inset-bottom, 0px));
+    bottom: 0;
     z-index: 25;
     box-shadow: 0 -8px 28px #0008;
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)) !important;
   }
   .dpad {
     max-width: min(340px, 100%);
-    grid-template-rows: repeat(3, 72px);
-    gap: 10px;
-    margin: 10px auto 4px;
+    grid-template-rows: repeat(3, 68px);
+    gap: 8px;
+    margin: 8px auto 0;
   }
   .dpad-btn {
-    font-size: 1.4rem;
-    min-height: 72px;
+    font-size: 1.35rem;
+    min-height: 68px;
     touch-action: none;
     user-select: none;
   }
   .chip-row button { min-height: 44px; padding: 0 12px; }
 }
 
-/* Landscape game mode */
-@media (orientation: landscape) and (max-height: 560px) {
+/* Landscape game mode — camera-first, minimal chrome */
+@media (orientation: landscape) and (max-height: 640px) {
   html, body {
     overflow: hidden !important;
     height: 100% !important;
     height: 100dvh !important;
     max-height: 100dvh;
   }
-  .hud-shell, .shell, #app.open {
+  .hud-shell, .shell {
     height: 100%;
     height: 100dvh;
     max-height: 100dvh;
     overflow: hidden;
+    /* Side + top only; bottom inset applied on rails so controls clear home bar */
     padding:
-      max(4px, env(safe-area-inset-top, 0px))
-      max(6px, env(safe-area-inset-right, 0px))
-      max(4px, env(safe-area-inset-bottom, 0px))
-      max(6px, env(safe-area-inset-left, 0px));
+      max(2px, env(safe-area-inset-top, 0px))
+      max(4px, env(safe-area-inset-right, 0px))
+      0
+      max(4px, env(safe-area-inset-left, 0px));
   }
   #app.open {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    height: 100%;
+    max-height: 100%;
+    gap: 2px;
+    overflow: hidden;
+    padding: 0;
   }
+
+  /* Thin play strip only */
   .hud-topbar {
     flex-wrap: nowrap;
     align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
+    gap: 4px;
+    padding: 2px 6px;
     margin-bottom: 0;
     flex-shrink: 0;
+    min-height: 40px;
+    max-height: 44px;
   }
-  .hud-brand .sub { display: none; }
-  .hud-brand h1 { font-size: 0.72rem; letter-spacing: 0.12em; }
+  .hud-brand { display: none; }
   .hud-telemetry {
     flex: 1;
+    min-width: 0;
+    max-height: 28px;
     justify-content: flex-start;
     flex-wrap: nowrap;
-    overflow-x: auto;
+    overflow: hidden;
     gap: 4px;
   }
-  .pill { padding: 3px 7px; font-size: 0.62rem; }
+  /* Keep ARMED/SAFE (+ idle if present); hide board/cam/joint pills */
+  .hud-telemetry .pill:nth-child(n+3) { display: none; }
+  .pill { padding: 2px 6px; font-size: 0.6rem; }
   .hud-play-actions {
     flex-wrap: nowrap;
-    gap: 6px;
+    gap: 4px;
+    flex-shrink: 0;
   }
   .hud-play-actions .arm-check {
-    min-height: 40px;
+    min-height: 36px;
+    padding: 4px 8px;
     white-space: nowrap;
+    font-size: 0.72rem;
   }
   .hud-play-actions #settingsOpen {
-    min-height: 40px;
-    min-width: 5.5rem;
+    min-height: 36px;
+    min-width: 4.5rem;
+    padding: 0 8px;
+    font-size: 0.7rem;
   }
   .hud-play-actions .stopall {
-    min-height: 44px;
-    min-width: 5.5rem;
+    min-height: 40px;
+    min-width: 4.8rem;
+    padding: 0 10px;
     font-weight: 700;
-  }
-  .banner.show {
-    padding: 4px 8px;
-    margin-bottom: 0;
     font-size: 0.75rem;
   }
 
-  .play-stage {
-    flex: 1;
+  /* Hide healthy PCA banner; allow warn/danger slim strip */
+  #hwBanner.ok,
+  #hwBanner.ok.show { display: none !important; }
+  #hwBanner.warn.show,
+  #hwBanner.danger.show {
+    display: flex !important;
+    padding: 2px 8px;
+    margin: 0;
+    font-size: 0.65rem;
     min-height: 0;
+    flex-shrink: 0;
+  }
+  #hwBanner strong { font-size: 0.65rem; }
+
+  .play-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     display: grid !important;
-    grid-template-columns: minmax(140px, 0.85fr) minmax(0, 2.2fr) minmax(150px, 0.9fr);
-    gap: 6px;
+    grid-template-columns: minmax(120px, 0.8fr) minmax(0, 2.6fr) minmax(130px, 0.85fr);
+    gap: 4px;
     overflow: hidden;
   }
   .play-rail {
     overflow: hidden;
-    gap: 6px;
+    gap: 4px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+    min-height: 0;
   }
-  .play-left .play-base-panel { padding: 8px; }
-  .play-left .hud-readout { font-size: 1rem; }
+  .play-left .play-base-panel {
+    padding: 4px 6px;
+    flex-shrink: 0;
+  }
+  .play-left .hud-frame-label { font-size: 0.58rem; }
+  .play-left .hud-readout { font-size: 0.85rem; margin: 0; }
   .play-left .dpad-panel {
     flex: 1;
     display: flex;
@@ -1262,34 +1304,42 @@ body.is-viewer .dpad-btn {
     position: static;
     box-shadow: none;
     margin: 0;
-    padding: 8px;
+    padding: 4px 6px;
+    min-height: 0;
   }
+  .play-left .dpad-panel .hud-frame-label { display: none; }
   .play-left .dpad {
     max-width: 100%;
     width: 100%;
-    margin: 4px auto 0;
-    grid-template-rows: repeat(3, minmax(48px, 1fr));
-    gap: 6px;
+    margin: 0 auto;
+    grid-template-rows: repeat(3, minmax(40px, 1fr));
+    gap: 4px;
     flex: 1;
+    max-height: 100%;
   }
   .play-left .dpad-btn {
-    min-height: 48px;
-    font-size: 1.2rem;
+    min-height: 40px;
+    font-size: 1.1rem;
   }
 
   .hud-optic {
     min-height: 0;
     height: 100%;
+    display: flex;
+    flex-direction: column;
   }
-  .hud-optic-chrome {
-    padding: 4px 8px;
-    font-size: 0.62rem;
-  }
+  .hud-optic-chrome { display: none !important; }
   .hud-viewport {
     min-height: 0;
     max-height: none;
     flex: 1;
     touch-action: none;
+  }
+  .hud-optic-meta {
+    font-size: 0.65rem;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
   }
 
   .play-right {
@@ -1299,25 +1349,28 @@ body.is-viewer .dpad-btn {
   .play-right .park-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px;
+    gap: 4px;
     margin: 0;
   }
-  .play-right .park-btn { min-height: 40px; width: 100%; }
+  .play-right .park-btn { min-height: 36px; width: 100%; font-size: 0.7rem; }
   .play-right .slew-group {
     grid-column: 1 / -1;
     margin: 0;
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 4px;
+    gap: 3px;
   }
-  .play-right .slew-btn { min-height: 36px; width: 100%; font-size: 0.7rem; }
-  .play-joint-panel { padding: 8px; }
+  .play-right .slew-btn { min-height: 32px; width: 100%; font-size: 0.62rem; }
+  .play-joint-panel { padding: 4px 6px; }
+  .play-joint-panel .hud-frame-label { font-size: 0.58rem; }
   .play-joint-panel .angle-display {
-    font-size: 1.5rem;
-    margin: 2px 0 6px;
+    font-size: 1.15rem;
+    margin: 0 0 4px;
   }
+  .play-joint-panel .angle-actions { gap: 4px; }
   .play-joint-panel .angle-actions button {
-    min-height: 42px;
+    min-height: 36px;
+    font-size: 0.7rem;
   }
 
   .hud-status { display: none; }
