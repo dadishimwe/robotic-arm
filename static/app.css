@@ -859,6 +859,20 @@ body.is-viewer #elbowDown {
   color: var(--danger);
 }
 
+.cam-res-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+.cam-res-field select {
+  min-height: 36px;
+  padding: 6px 8px;
+  width: auto;
+  min-width: 9.5rem;
+}
+
 .park-row {
   display: flex;
   flex-wrap: wrap;

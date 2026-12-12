@@ -27,26 +27,99 @@ _quality = "lq"
 _size = _QUALITIES["lq"]["size"]
 _fps = _QUALITIES["lq"]["fps"]
 _jpeg_quality = _QUALITIES["lq"]["jpeg"]
+_sensor_name = None
 
 
-def set_quality(name: str) -> str:
+def _apply_quality_locked(q: str) -> None:
     global _quality, _size, _fps, _jpeg_quality
+    _quality = q
+    cfg = _QUALITIES[q]
+    _size = cfg["size"]
+    _fps = cfg["fps"]
+    _jpeg_quality = cfg["jpeg"]
+
+
+def prefer_quality(name: str) -> str:
+    """Remember preset without opening the camera (boot / idle)."""
     q = str(name or "lq").lower()
     if q not in _QUALITIES:
         q = "lq"
-    need_restart = False
     with _lock:
-        if q != _quality:
-            _quality = q
-            need_restart = _picam is not None or _cv_cap is not None
-        cfg = _QUALITIES[_quality]
-        _size = cfg["size"]
-        _fps = cfg["fps"]
-        _jpeg_quality = cfg["jpeg"]
-    if need_restart:
-        stop()
-        start()
-    return _quality
+        _apply_quality_locked(q)
+    return q
+
+
+def set_quality(name: str):
+    """Set stream preset. Returns (applied_quality, ok, error_or_warning).
+
+    Stops and reopens the camera when already streaming. On configure failure,
+    falls back to the previous preset, then lq. If the camera was not open,
+    only updates the preferred preset (start applies it later).
+    """
+    global _last_error
+    q = str(name or "lq").lower()
+    if q not in _QUALITIES:
+        q = "lq"
+
+    with _lock:
+        prev = _quality
+        was_open = _picam is not None or _cv_cap is not None
+
+    if not was_open:
+        prefer_quality(q)
+        return q, True, None
+
+    if q == prev:
+        return q, True, None
+
+    stop()
+    with _lock:
+        _apply_quality_locked(q)
+
+    ok, err = start()
+    if ok:
+        return q, True, None
+
+    # Fallback: previous, then lq.
+    err2 = None
+    for fallback in (prev, "lq"):
+        if fallback == q:
+            continue
+        with _lock:
+            _apply_quality_locked(fallback)
+        ok2, err2 = start()
+        if ok2:
+            warn = f"{q.upper()} failed → {fallback.upper()}" + (f" ({err})" if err else "")
+            _last_error = warn
+            # ok=True: optic is live on fallback; warning explains the downgrade.
+            return fallback, True, warn
+
+    _last_error = err or err2 or "Resolution change failed"
+    return prev if prev in _QUALITIES else "lq", False, _last_error
+
+
+def _detect_sensor():
+    global _sensor_name
+    if _sensor_name:
+        return _sensor_name
+    try:
+        from picamera2 import Picamera2
+
+        infos = Picamera2.global_camera_info() or []
+        if infos:
+            # Model often looks like 'ov5647' / '/base/.../ov5647@36'
+            raw = str(infos[0].get("Model") or infos[0].get("Id") or "")
+            low = raw.lower()
+            if "ov5647" in low:
+                _sensor_name = "ov5647"
+            elif raw:
+                _sensor_name = raw.split("/")[-1].split("@")[0] or raw
+            else:
+                _sensor_name = "csi"
+            return _sensor_name
+    except Exception:
+        pass
+    return None
 
 
 def _probe_csi():
@@ -56,6 +129,7 @@ def _probe_csi():
         infos = Picamera2.global_camera_info()
         if not infos:
             return False, "No CSI camera detected"
+        _detect_sensor()
         return True, None
     except Exception as exc:
         return False, f"picamera2 not available: {exc}"
@@ -89,16 +163,23 @@ def status():
         err = csi_err or usb_err or last
     elif last and not streaming:
         err = last
+    sensor = _detect_sensor() if csi_ok else None
+    presets = {
+        key: {"size": list(val["size"]), "fps": val["fps"]}
+        for key, val in _QUALITIES.items()
+    }
     return {
         "available": available,
         "streaming": bool(streaming),
         "backend": backend,
+        "sensor": sensor,
         "csi_available": bool(csi_ok),
         "usb_available": bool(usb_ok),
         "error": err,
         "size": size,
         "fps": fps,
         "quality": quality,
+        "presets": presets,
     }
 
 

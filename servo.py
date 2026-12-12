@@ -47,9 +47,9 @@ def main():
     hw.start_watchdog()
     feedback.start(on_limit)
 
-    # Apply preferred camera quality without opening the sensor yet.
+    # Remember preferred quality without opening the sensor at boot.
     try:
-        camera.set_quality((cfg.get("ui") or {}).get("cam_quality") or "lq")
+        camera.prefer_quality((cfg.get("ui") or {}).get("cam_quality") or "lq")
     except Exception:
         pass
 

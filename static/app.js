@@ -179,16 +179,18 @@ function renderCamera(cam) {
   const feed = document.getElementById('cameraFeed');
   const placeholder = document.getElementById('cameraPlaceholder');
   const opticLabel = document.getElementById('opticLabel');
-  const qBtn = document.getElementById('camQuality');
+  const resSel = document.getElementById('camRes');
   if (!cam) return;
 
   if (opticLabel) {
     const be = (cam.backend || '').toUpperCase() || 'OPTIC';
-    opticLabel.textContent = 'OPTIC // ' + be;
+    const sensor = cam.sensor ? String(cam.sensor).toUpperCase() : '';
+    opticLabel.textContent = 'OPTIC // ' + be + (sensor ? ' // ' + sensor : '');
   }
-  if (qBtn) {
-    const q = (cam.quality || (state && state.config && state.config.ui && state.config.ui.cam_quality) || 'lq').toUpperCase();
-    qBtn.textContent = q;
+  if (resSel) {
+    const q = (cam.quality || (state && state.config && state.config.ui && state.config.ui.cam_quality) || 'lq');
+    if (document.activeElement !== resSel) resSel.value = q;
+    resSel.disabled = !isOperator();
   }
 
   if (!cam.available) {
@@ -641,11 +643,45 @@ document.getElementById('parkBtn').addEventListener('click', () => applyPreset('
 document.querySelectorAll('.slew-btn').forEach((btn) => {
   btn.addEventListener('click', () => post('/api/ui', { slew: btn.dataset.slew }));
 });
-document.getElementById('camQuality').addEventListener('click', () => {
-  const cur = (state && state.config && state.config.ui && state.config.ui.cam_quality) || 'lq';
-  const order = ['lq', 'hq', 'uhd'];
-  const next = order[(order.indexOf(cur) + 1) % order.length];
-  post('/api/ui', { cam_quality: next });
+async function applyCamResolution(next) {
+  const feed = document.getElementById('cameraFeed');
+  const placeholder = document.getElementById('cameraPlaceholder');
+  const wasLive = !!(state && state.camera && state.camera.streaming);
+  if (feed) {
+    feed.removeAttribute('src');
+    feed.hidden = true;
+  }
+  if (placeholder && wasLive) {
+    placeholder.hidden = false;
+    placeholder.textContent = 'SWITCHING RES…';
+  }
+  setStatus('Setting optic to ' + String(next).toUpperCase() + '…');
+  try {
+    const data = await api('/api/ui', { method: 'POST', body: { cam_quality: next } });
+    if (data.warning) setStatus(data.warning);
+    else setStatus('Optic ' + ((data.camera && data.camera.quality) || next).toUpperCase());
+    if (wasLive || (data.camera && data.camera.streaming)) {
+      if (feed) {
+        feed.hidden = false;
+        feed.src = cameraStreamUrl();
+      }
+      if (placeholder) placeholder.hidden = true;
+    } else if (placeholder) {
+      placeholder.hidden = false;
+      placeholder.textContent = 'NO SIGNAL';
+    }
+  } catch (err) {
+    setStatus(err.message || 'Resolution change failed');
+    if (placeholder) {
+      placeholder.hidden = false;
+      placeholder.textContent = 'NO SIGNAL';
+    }
+    if (state && state.camera) renderCamera(state.camera);
+  }
+}
+
+document.getElementById('camRes').addEventListener('change', (e) => {
+  applyCamResolution(e.target.value);
 });
 
 bindHoldButton(document.getElementById('dpadLeft'), 'back');

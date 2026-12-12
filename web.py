@@ -426,8 +426,16 @@ def api_ui():
             if "cam_quality" in data:
                 cq = str(data["cam_quality"]).lower()
                 if cq in ("lq", "hq", "uhd"):
-                    ui["cam_quality"] = cq
-                    camera.set_quality(cq)
+                    applied, q_ok, q_err = camera.set_quality(cq)
+                    ui["cam_quality"] = applied
+                    save_config(hw.cfg)
+                    out = {"ok": q_ok, **public_state()}
+                    if q_err:
+                        out["warning"] = q_err
+                    if not q_ok:
+                        out["error"] = q_err or "Resolution change failed"
+                        return jsonify(out), 409
+                    return jsonify(out)
             for key, lo, hi in (
                 ("aim_base_ms", 40, 400),
                 ("aim_shoulder_deg", 1, 30),
@@ -579,7 +587,7 @@ def api_selftest():
 
 @app.get("/api/camera/status")
 def api_camera_status():
-    return jsonify(ok=True, camera=camera.status(), **public_state())
+    return jsonify(ok=True, **public_state())
 
 
 @app.post("/api/camera/start")
@@ -588,13 +596,17 @@ def api_camera_start():
     if denied:
         return denied
     ui = (hw.cfg.get("ui") or {})
-    camera.set_quality(ui.get("cam_quality") or "lq")
+    applied, q_ok, q_err = camera.set_quality(ui.get("cam_quality") or "lq")
+    if applied and applied != (ui.get("cam_quality") or "lq"):
+        ui["cam_quality"] = applied
+        save_config(hw.cfg)
     ok, error = camera.start()
-    body = {"ok": ok, "camera": camera.status(), **public_state()}
     if not ok:
-        body["error"] = error or "Camera start failed"
-        return jsonify(body), 409
-    session_log.log("camera_start", backend=(camera.status() or {}).get("backend"))
+        return jsonify(ok=False, error=error or q_err or "Camera start failed", **public_state()), 409
+    session_log.log("camera_start", backend=(camera.status() or {}).get("backend"), quality=applied)
+    body = {"ok": True, **public_state()}
+    if not q_ok and q_err:
+        body["warning"] = q_err
     return jsonify(body)
 
 
@@ -605,7 +617,7 @@ def api_camera_stop():
         return denied
     camera.stop()
     session_log.log("camera_stop")
-    return jsonify(ok=True, camera=camera.status(), **public_state())
+    return jsonify(ok=True, **public_state())
 
 
 @app.get("/api/camera/stream")
