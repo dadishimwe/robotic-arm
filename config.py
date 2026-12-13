@@ -129,11 +129,18 @@ def default_config():
         "ui": {
             "active_channels": list(ACTIVE_CHANNELS),
             "targeting": True,
+            "track_motion": False,
             "slew": "norm",
             "cam_quality": "lq",
             "aim_base_ms": 160,
             "aim_shoulder_deg": 12,
             "aim_deadzone": 0.05,
+            "track_deadzone": 0.15,
+            "track_base_ms": 100,
+            "track_cooldown_ms": 450,
+            "track_shoulder_deg": 6,
+            "track_same_dir_limit": 3,
+            "track_lost_frames": 8,
             "idle_disarm_min": 10,
         },
     }
@@ -265,6 +272,8 @@ def merge_saved(saved):
     if isinstance(ui, dict):
         if "targeting" in ui:
             loaded["ui"]["targeting"] = bool(ui["targeting"])
+        # Never resume hunting across restart; operator must re-enable TRACK.
+        loaded["ui"]["track_motion"] = False
         slew = str(ui.get("slew") or loaded["ui"].get("slew") or "norm").lower()
         loaded["ui"]["slew"] = slew if slew in SLEW_SCALES else "norm"
         cq = str(ui.get("cam_quality") or loaded["ui"].get("cam_quality") or "lq").lower()
@@ -273,6 +282,11 @@ def merge_saved(saved):
             ("aim_base_ms", 40, 400, 160),
             ("aim_shoulder_deg", 1, 30, 12),
             ("idle_disarm_min", 1, 240, 10),
+            ("track_base_ms", 40, 150, 100),
+            ("track_cooldown_ms", 200, 2000, 450),
+            ("track_shoulder_deg", 1, 15, 6),
+            ("track_same_dir_limit", 1, 8, 3),
+            ("track_lost_frames", 3, 30, 8),
         ):
             raw = ui.get(key, loaded["ui"].get(key, default))
             try:
@@ -284,6 +298,11 @@ def merge_saved(saved):
             loaded["ui"]["aim_deadzone"] = max(0.0, min(0.4, dz))
         except (TypeError, ValueError):
             loaded["ui"]["aim_deadzone"] = 0.05
+        try:
+            tdz = float(ui.get("track_deadzone", loaded["ui"].get("track_deadzone", 0.15)))
+            loaded["ui"]["track_deadzone"] = max(0.05, min(0.5, tdz))
+        except (TypeError, ValueError):
+            loaded["ui"]["track_deadzone"] = 0.15
         # Dashboard always exposes base + shoulder + elbow.
         loaded["ui"]["active_channels"] = list(ACTIVE_CHANNELS)
 

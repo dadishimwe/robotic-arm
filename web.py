@@ -1,16 +1,16 @@
 """Flask routes for the arm control panel."""
 import os
 import secrets
-import threading
-import time
 
 from flask import Flask, Response, jsonify, render_template, request, send_file, send_from_directory
 
+import aimctl
 import camera
 import feedback
 import hardware as hw
 import sequences
 import session_log
+import track
 from config import (
     ACTIVE_CHANNELS,
     CHANNELS,
@@ -27,8 +27,6 @@ from config import (
 OPERATOR_TOKEN = None
 VIEWER_TOKEN = None
 app = Flask(__name__)
-_aim_timers = []
-_aim_lock = threading.Lock()
 
 
 def set_api_token(token, viewer_token=None):
@@ -71,6 +69,7 @@ def public_state():
     return {
         "hardware": hw.hardware_payload(),
         "camera": camera.status(),
+        "track": track.status_payload(),
         "sequence": sequences.status_payload(),
         "feedback": feedback.status_payload(),
         "role": auth_role() or "anonymous",
@@ -172,7 +171,9 @@ def api_arm():
             hw.set_armed(want, stop_motion=not want)
             hw.touch_activity()
             session_log.log("armed" if want else "disarmed", role="operator")
-            return jsonify(ok=True, **public_state())
+        if not want:
+            track.disable(persist=True, reason="disarmed")
+        return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
 
@@ -366,54 +367,24 @@ def api_aim():
         data = parse_json()
         dx = float(data.get("dx", 0))
         dy = float(data.get("dy", 0))
-        dx = max(-1.0, min(1.0, dx))
-        dy = max(-1.0, min(1.0, dy))
-        with hw.lock:
-            gate = _deny_if_not_armed()
-            if gate:
-                return gate
-            ui = hw.cfg.setdefault("ui", {})
-            if not ui.get("targeting", True):
-                return jsonify(error="targeting off", **public_state()), 409
-            dead = float(ui.get("aim_deadzone", 0.05))
-            base_ms = int(ui.get("aim_base_ms", 160))
-            shoulder_gain = int(ui.get("aim_shoulder_deg", 12))
-            moved = {"base": None, "shoulder_delta": 0}
-
-            hw.touch_activity()
-            if abs(dx) >= dead:
-                direction = "forth" if dx > 0 else "back"
-                ms = max(40, min(400, int(round(base_ms * abs(dx)))))
-                if channel_mode(hw.cfg["channels"]["0"]) == "continuous":
-                    hw.run_channel(0, direction, False)
-
-                    def _stop_base():
-                        with hw.lock:
-                            if hw.running[0] == direction and not hw.latched[0]:
-                                hw.release(0)
-
-                    t = threading.Timer(ms / 1000.0, _stop_base)
-                    t.daemon = True
-                    t.start()
-                    with _aim_lock:
-                        _aim_timers.append(t)
-                    moved["base"] = direction
-                    moved["base_ms"] = ms
-
-            if abs(dy) >= dead:
-                # Screen up (negative dy) raises shoulder by convention.
-                delta = int(round(-dy * shoulder_gain))
-                if delta:
-                    hw.nudge_angle(1, delta, persist=True)
-                    moved["shoulder_delta"] = delta
-
-            session_log.log(
-                "aim",
-                dx=round(dx, 3),
-                dy=round(dy, 3),
-                base=moved.get("base"),
-                shoulder_delta=moved.get("shoulder_delta", 0),
-            )
+        gate = _deny_if_not_armed()
+        if gate:
+            return gate
+        ui = hw.cfg.setdefault("ui", {})
+        if not ui.get("targeting", True):
+            return jsonify(error="targeting off", **public_state()), 409
+        moved = aimctl.apply_aim_burst(
+            dx,
+            dy,
+            deadzone=float(ui.get("aim_deadzone", 0.05)),
+            base_ms=int(ui.get("aim_base_ms", 160)),
+            shoulder_gain=int(ui.get("aim_shoulder_deg", 12)),
+            base_ms_cap=400,
+            require_targeting=True,
+            log_event="aim",
+        )
+        if moved is None:
+            return jsonify(error="targeting off", **public_state()), 409
         return jsonify(ok=True, aim=moved, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
@@ -430,6 +401,16 @@ def api_ui():
             ui = hw.cfg.setdefault("ui", {})
             if "targeting" in data:
                 ui["targeting"] = bool(data["targeting"])
+            if "track_motion" in data:
+                want_track = bool(data["track_motion"])
+                if want_track:
+                    ok, err = track.enable()
+                    if not ok:
+                        return jsonify(ok=False, error=err or "TRACK unavailable", **public_state()), 409
+                else:
+                    track.disable(persist=True, reason="ui")
+                # enable/disable already saved; refresh ui view
+                ui = hw.cfg.setdefault("ui", {})
             if "slew" in data:
                 slew = str(data["slew"]).lower()
                 if slew in SLEW_SCALES:
@@ -451,11 +432,18 @@ def api_ui():
                 ("aim_base_ms", 40, 400),
                 ("aim_shoulder_deg", 1, 30),
                 ("idle_disarm_min", 1, 240),
+                ("track_base_ms", 40, 150),
+                ("track_cooldown_ms", 200, 2000),
+                ("track_shoulder_deg", 1, 15),
+                ("track_same_dir_limit", 1, 8),
+                ("track_lost_frames", 3, 30),
             ):
                 if key in data:
                     ui[key] = max(lo, min(hi, int(data[key])))
             if "aim_deadzone" in data:
                 ui["aim_deadzone"] = max(0.0, min(0.4, float(data["aim_deadzone"])))
+            if "track_deadzone" in data:
+                ui["track_deadzone"] = max(0.05, min(0.5, float(data["track_deadzone"])))
             hw.touch_activity()
             save_config(hw.cfg)
         return jsonify(ok=True, **public_state())
@@ -484,6 +472,8 @@ def api_stop():
                 if ch not in CHANNELS:
                     raise ValueError("bad channel")
                 hw.release(ch)
+        if data.get("estop") or data.get("all"):
+            track.disable(persist=True, reason="estop" if data.get("estop") else "stop_all")
         return jsonify(ok=True, **public_state())
     except (ValueError, KeyError, TypeError) as e:
         return jsonify(error=str(e)), 400
@@ -554,6 +544,8 @@ def api_preset_apply(name):
                 if channel_mode(hw.cfg["channels"][str(ch)]) != "positional":
                     hw.release(ch)
         session_log.log("preset_apply", name=name, armed=hw.is_armed())
+    if str(name).lower() in ("fold", "park"):
+        track.disable(persist=True, reason="park")
     return jsonify(ok=True, **public_state())
 
 
@@ -630,6 +622,7 @@ def api_camera_stop():
     denied = require_token("operator")
     if denied:
         return denied
+    track.disable(persist=True, reason="cam_off")
     camera.stop()
     session_log.log("camera_stop")
     return jsonify(ok=True, **public_state())

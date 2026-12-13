@@ -354,24 +354,60 @@ def stop():
     return True, None
 
 
-def _capture_jpeg_locked(mark_aim=False):
-    global _last_error
+def _capture_rgb_locked():
+    """Return an RGB ndarray from the live pipeline, or raise."""
     if _picam is not None:
-        array = _picam.capture_array("main")
-        if mark_aim:
-            array = _draw_crosshair_rgb(array)
-        return _encode_rgb_jpeg(array)
+        return _picam.capture_array("main")
     if _cv_cap is not None:
         import cv2
 
         ok, frame = _cv_cap.read()
         if not ok or frame is None:
             raise RuntimeError("USB frame grab failed")
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        if mark_aim:
-            rgb = _draw_crosshair_rgb(rgb)
-        return _encode_rgb_jpeg(rgb)
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     raise RuntimeError("Camera not started")
+
+
+def _capture_jpeg_locked(mark_aim=False):
+    global _last_error
+    array = _capture_rgb_locked()
+    if mark_aim:
+        array = _draw_crosshair_rgb(array)
+    return _encode_rgb_jpeg(array)
+
+
+def capture_rgb_preview(max_size=(320, 240)):
+    """RGB preview for tracking. None if CAM OFF / not streaming."""
+    global _last_error
+    import numpy as np
+
+    with _lock:
+        if not _wanted or not _streaming or (_picam is None and _cv_cap is None):
+            return None
+        try:
+            rgb = _capture_rgb_locked()
+        except Exception as exc:
+            _last_error = str(exc)
+            return None
+    arr = np.asarray(rgb)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        return None
+    h, w = arr.shape[:2]
+    mw, mh = int(max_size[0]), int(max_size[1])
+    if w > mw or h > mh:
+        scale = min(mw / float(w), mh / float(h))
+        nw = max(1, int(round(w * scale)))
+        nh = max(1, int(round(h * scale)))
+        try:
+            import cv2
+
+            arr = cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_AREA)
+        except Exception:
+            # Nearest-neighbor fallback without OpenCV.
+            ys = (np.linspace(0, h - 1, nh)).astype(np.int32)
+            xs = (np.linspace(0, w - 1, nw)).astype(np.int32)
+            arr = arr[ys][:, xs]
+    return arr
 
 
 def snapshot_jpeg(mark_aim=True, save=True):

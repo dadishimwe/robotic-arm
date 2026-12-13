@@ -65,10 +65,13 @@ function updateModeHint() {
     return;
   }
   const armed = !!(state && state.armed);
+  const tracking = !!(state && state.track && state.track.enabled);
   modeHint.textContent = armed
-    ? (latchMode
-      ? 'ARMED · LOCK base · click optic to aim · U/D joints'
-      : 'ARMED · hold ← → base · click optic to aim')
+    ? (tracking
+      ? 'ARMED · TRACK motion center-lock · E-STOP or TRACK off to kill'
+      : (latchMode
+        ? 'ARMED · LOCK base · click optic to aim · U/D joints'
+        : 'ARMED · hold ← → base · click optic to aim'))
     : 'DISARMED · enable ARMED to drive (LOCK ≠ arm)';
 }
 
@@ -262,6 +265,14 @@ function renderStatusStrip() {
     else if (state.camera.streaming) { camCls += ' on'; camText = 'CAM LIVE'; }
     parts.push('<span class="' + camCls + '">' + camText + '</span>');
   }
+  if (state.track) {
+    let trCls = 'pill';
+    let trText = 'TRACK OFF';
+    if (!state.track.opencv) { trCls += ' warn'; trText = 'TRACK N/A'; }
+    else if (state.track.enabled && state.track.active) { trCls += ' on'; trText = 'TRACK'; }
+    else if (state.track.enabled) { trCls += ' warn'; trText = 'TRACK IDLE'; }
+    parts.push('<span class="' + trCls + '">' + trText + '</span>');
+  }
   activeChannels().forEach((ch) => {
     const run = state.running && state.running[String(ch)];
     const cfg = state.config.channels[String(ch)] || {};
@@ -383,6 +394,21 @@ function renderArmed() {
   updateModeHint();
 }
 
+function renderTrack() {
+  const el = document.getElementById('trackToggle');
+  if (!el) return;
+  const tr = state && state.track;
+  const uiOn = !!(state && state.config && state.config.ui && state.config.ui.track_motion);
+  const enabled = !!(tr && tr.enabled) || uiOn;
+  if (document.activeElement !== el) el.checked = enabled;
+  el.disabled = !isOperator() || !!(tr && tr.opencv === false);
+  if (tr && tr.opencv === false) {
+    el.title = tr.error || 'OpenCV required for TRACK';
+  } else {
+    el.title = 'Motion center-lock (kill switch). Requires CAM ON + ARMED + OpenCV.';
+  }
+}
+
 function renderEvents() {
   const list = document.getElementById('eventList');
   if (!list) return;
@@ -462,6 +488,7 @@ function applyState(data) {
   if (typeof data.armed === 'boolean') state.armed = data.armed;
   renderHardware(state.hardware);
   renderCamera(state.camera);
+  renderTrack();
   renderStatusStrip();
   renderBase();
   renderShoulder();
@@ -681,6 +708,25 @@ document.getElementById('armedToggle').addEventListener('change', (e) => {
 document.getElementById('targetingToggle').addEventListener('change', (e) => {
   setTargeting(e.target.checked, true);
 });
+const trackToggle = document.getElementById('trackToggle');
+if (trackToggle) {
+  trackToggle.addEventListener('change', async (e) => {
+    const want = !!e.target.checked;
+    if (want && state && !state.armed) {
+      setStatus('Arm the system (ARMED) before TRACK.');
+    }
+    if (want && state && state.camera && !state.camera.streaming) {
+      setStatus('CAM ON required for TRACK.');
+    }
+    try {
+      await api('/api/ui', { method: 'POST', body: { track_motion: want } });
+      setStatus(want ? 'TRACK on — motion center-lock.' : 'TRACK off.');
+    } catch (err) {
+      e.target.checked = false;
+      setStatus(err.message || 'TRACK failed');
+    }
+  });
+}
 document.getElementById('theme').addEventListener('change', (e) => applyTheme(e.target.value));
 
 document.getElementById('homeBtn').addEventListener('click', () => applyPreset('home'));

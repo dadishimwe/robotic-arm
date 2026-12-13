@@ -39,6 +39,16 @@ Open `http://<pi-ip>:5000`. Console prints:
 2. **SNAP** downloads a JPEG and stores it under `snaps/` with an aim mark.
 3. Gallery lives under MORE. CSI is preferred; if busy/missing, USB `/dev/video0` is used.
 4. Video calls on the Pi need **CAM OFF** first (exclusive camera lock). Leave CAM OFF when idle for days.
+5. **CAM OFF** closes the CSI/USB sensor only. It does **not** cut power to night-vision side IR LED boards (they stay lit and warm if plugged in).
+6. **TRACK** (Settings) — optional motion center-lock (OpenCV). Needs **CAM ON** + **ARMED**. Off by default; E-STOP / CAM OFF / disarm / TRACK off kill it. Base moves only as short pulses with cooldown and a same-direction limit so it cannot spin in circles. Install: `sudo apt install -y python3-opencv`.
+
+### Night-vision IR LEDs (heat)
+
+Typical “5MP fish-eye night vision” modules hardwire the side IR boards to camera power. Software cannot turn them off without an external switch.
+
+**Today (no MOSFET):** Unplug the **2-pin IR jumper cables** between the camera board and each side LED board. Leave them disconnected for daytime / heat; plug back in only for dark night-vision use. Do **not** drive the LEDs from a Pi GPIO pin directly (overcurrent risk).
+
+**Later (optional GPIO switch):** Add a logic-level **N-MOSFET** (e.g. IRLZ44N / AO3400-class) or a 3.3V-logic MOSFET/relay module; ~220Ω gate resistor; ~10kΩ gate pull-down to GND so LEDs default **OFF** on boot. Low-side switch: interrupt the IR boards’ **GND** (or V+) feed — MOSFET drain → LED side of the cut, source → GND, gate → a free BCM GPIO. Keep IR on the camera’s LED supply; never put PCA9685/servo voltage on that path. Once wired, IR on/off can be tied to CAM ON/OFF behind a config pin (disabled until `ui.ir_gpio` is set).
 
 ### Always-on (AC + Twingate)
 

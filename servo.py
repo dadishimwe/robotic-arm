@@ -13,6 +13,7 @@ import camera
 import feedback
 import hardware as hw
 import sequences
+import track
 from config import (
     CHANNELS,
     TOKEN_FILE,
@@ -73,11 +74,17 @@ def main():
         print(f"Camera ready ({cam['size'][0]}x{cam['size'][1]}) — start from the UI")
     else:
         print("Camera unavailable:", cam.get("error") or "unknown")
+    track.start()
+    if track.opencv_available():
+        print("Motion TRACK ready (off by default — enable TRACK in Settings)")
+    else:
+        print("Motion TRACK unavailable:", (track.status_payload().get("error") or "no OpenCV"))
 
     try:
         app.run(host="0.0.0.0", port=5000, threaded=True, debug=False)
     finally:
         sequences.stop()
+        track.shutdown()
         camera.stop()
         feedback.shutdown()
         hw.shutdown()
