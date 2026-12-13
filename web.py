@@ -637,9 +637,12 @@ def api_camera_stop():
 
 @app.get("/api/camera/stream")
 def api_camera_stream():
+    # Do not wake the sensor from a lingering <img> request after CAM OFF.
     st = camera.status()
     if not st.get("available"):
         return jsonify(error=st.get("error") or "Camera unavailable"), 503
+    if not st.get("wanted"):
+        return jsonify(error="Camera is off — press CAM ON"), 409
     ok, error = camera.start()
     if not ok:
         return jsonify(error=error or "Camera start failed"), 503

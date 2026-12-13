@@ -21,6 +21,7 @@ _backend = None  # "csi" | "usb" | None
 _picam = None
 _cv_cap = None
 _streaming = False
+_wanted = False  # True only after CAM ON; CAM OFF keeps sensor closed
 _last_error = None
 _clients = 0
 _quality = "lq"
@@ -63,15 +64,16 @@ def set_quality(name: str):
 
     with _lock:
         prev = _quality
-        was_open = _picam is not None or _cv_cap is not None
+        was_live = _wanted and (_picam is not None or _cv_cap is not None)
 
-    if not was_open:
+    if not was_live:
         prefer_quality(q)
         return q, True, None
 
     if q == prev:
         return q, True, None
 
+    # Keep user intent ON across the reopen (stop() alone would clear _wanted).
     stop()
     with _lock:
         _apply_quality_locked(q)
@@ -153,6 +155,7 @@ def status():
     available = bool(csi_ok or usb_ok)
     with _lock:
         streaming = _streaming and (_picam is not None or _cv_cap is not None)
+        wanted = _wanted
         backend = _backend
         last = _last_error
         size = list(_size)
@@ -171,6 +174,7 @@ def status():
     return {
         "available": available,
         "streaming": bool(streaming),
+        "wanted": bool(wanted),
         "backend": backend,
         "sensor": sensor,
         "csi_available": bool(csi_ok),
@@ -305,23 +309,8 @@ def _ensure_started_locked():
     return False
 
 
-def start():
-    with _lock:
-        if _ensure_started_locked():
-            return True, None
-        return False, _last_error or "Failed to start camera"
-
-
-def stop():
-    global _picam, _cv_cap, _streaming, _clients, _backend
-    with _lock:
-        _clients = 0
-        cam = _picam
-        cap = _cv_cap
-        _picam = None
-        _cv_cap = None
-        _streaming = False
-        _backend = None
+def _release_hardware(cam, cap):
+    """Fully stop/close so the CSI sensor can power down (reduces heat)."""
     if cam is not None:
         try:
             cam.stop()
@@ -336,6 +325,32 @@ def stop():
             cap.release()
         except Exception:
             pass
+
+
+def start():
+    """Explicit CAM ON — opens the sensor and keeps it live until stop()."""
+    global _wanted
+    with _lock:
+        _wanted = True
+        if _ensure_started_locked():
+            return True, None
+        _wanted = False
+        return False, _last_error or "Failed to start camera"
+
+
+def stop():
+    """Explicit CAM OFF — closes CSI/USB so the module is not left running hot."""
+    global _picam, _cv_cap, _streaming, _clients, _backend, _wanted
+    with _lock:
+        _wanted = False
+        _clients = 0
+        cam = _picam
+        cap = _cv_cap
+        _picam = None
+        _cv_cap = None
+        _streaming = False
+        _backend = None
+    _release_hardware(cam, cap)
     return True, None
 
 
@@ -360,16 +375,40 @@ def _capture_jpeg_locked(mark_aim=False):
 
 
 def snapshot_jpeg(mark_aim=True, save=True):
-    """Return one JPEG; optionally burn aim mark and save into snaps/."""
-    global _last_error
+    """Return one JPEG; optionally burn aim mark and save into snaps/.
+
+    If the optic is OFF, opens briefly for the snap then closes again so heat
+    does not linger. If CAM ON, leaves the live pipeline running.
+    """
+    global _last_error, _picam, _cv_cap, _streaming, _backend
+    transient = False
     with _lock:
-        if not _ensure_started_locked():
-            return None, _last_error or "Failed to start camera", None
+        live = _wanted and (_picam is not None or _cv_cap is not None)
+        if not live:
+            transient = True
+            if not _ensure_started_locked():
+                return None, _last_error or "Failed to start camera", None
         try:
             data = _capture_jpeg_locked(mark_aim=mark_aim)
         except Exception as exc:
             _last_error = str(exc)
-            return None, str(exc), None
+            data = None
+            err = str(exc)
+        else:
+            err = None
+        if transient:
+            cam = _picam
+            cap = _cv_cap
+            _picam = None
+            _cv_cap = None
+            _streaming = False
+            _backend = None
+        else:
+            cam = cap = None
+    if transient:
+        _release_hardware(cam, cap)
+    if err or data is None:
+        return None, err or "Capture failed", None
     path = None
     if save:
         try:
@@ -429,8 +468,11 @@ def delete_gallery(name: str):
 
 
 def mjpeg_generator():
-    global _clients
+    """Yield MJPEG only while CAM ON. Never re-opens after CAM OFF."""
+    global _clients, _last_error
     with _lock:
+        if not _wanted:
+            return
         if not _ensure_started_locked():
             return
         _clients += 1
@@ -440,12 +482,11 @@ def mjpeg_generator():
     try:
         while True:
             with _lock:
-                if (_picam is None and _cv_cap is None) or not _streaming:
+                if not _wanted or (_picam is None and _cv_cap is None) or not _streaming:
                     break
                 try:
                     frame = _capture_jpeg_locked(mark_aim=False)
                 except Exception as exc:
-                    global _last_error
                     _last_error = str(exc)
                     break
             yield (
